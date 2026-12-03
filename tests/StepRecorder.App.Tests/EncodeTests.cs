@@ -40,6 +40,18 @@ public sealed class EncodeTests : IDisposable
         }
     }
 
+    /// <summary>録画は使い終えたフレームのバッファを使い回す(毎フレーム数 MB を確保すると GC が頻繁に走る)。</summary>
+    [DesktopFact]
+    public async Task 使い終えたフレームを返す()
+    {
+        var frames = Enumerable.Range(0, 30).Select(_ => new byte[320 * 240 * 3 / 2]).ToList();
+        var returned = new System.Collections.Concurrent.ConcurrentBag<byte[]>();
+        await VideoRecorder.Encode(Path.Combine(dir, "recycle.mp4"), 320, 240,
+            frames.Select((f, i) => (f, TimeSpan.FromSeconds(i / 15.0))), recycle: returned.Add);
+        Assert.NotEmpty(returned);
+        Assert.All(returned, b => Assert.Contains(b, frames));
+    }
+
     /// <summary>取り出しを Windows に任せると、PC によっては HD の動画を BT.601 で読んで純赤が 232 になる。</summary>
     [DesktopFact]
     public async Task 取り出したフレームの色がずれない()

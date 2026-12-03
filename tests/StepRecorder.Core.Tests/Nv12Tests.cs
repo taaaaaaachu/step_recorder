@@ -98,5 +98,14 @@ public class Nv12Tests
     }
 
     [Fact]
+    public void 書き先を渡すとそこへ書き大きさが違えば新しく作る()
+    {
+        var buffer = new byte[4 * 2 * 3 / 2];
+        Assert.Same(buffer, Nv12.FromBgra(Solid(4, 2, 255, 0, 0), 4, 2, buffer));
+        Assert.Equal(Nv12.FromBgra(Solid(4, 2, 255, 0, 0), 4, 2), buffer);
+        Assert.NotSame(buffer, Nv12.FromBgra(Solid(2, 2, 255, 0, 0), 2, 2, buffer));
+    }
+
+    [Fact]
     public void 奇数の大きさは受け付けない() => Assert.Throws<ArgumentException>(() => Nv12.FromBgra(new byte[3 * 2 * 4], 3, 2));
 }

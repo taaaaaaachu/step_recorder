@@ -47,6 +47,8 @@ sealed class VideoRecorder
     readonly Stopwatch clock = new();
     readonly ManualResetEventSlim started = new();
     readonly BlockingCollection<(byte[] Nv12, TimeSpan Time)> frames; // 溜める前に NV12 にする(BGRA の 3/8 の大きさ)
+    // エンコーダーが使い終えた NV12 のバッファ。毎フレーム数 MB を確保すると GC が頻繁に走るので使い回す
+    readonly ConcurrentBag<byte[]> spare = [];
     readonly Thread loop;
     readonly Task encoding;
     readonly AudioRecorder? audio;
@@ -75,7 +77,7 @@ sealed class VideoRecorder
         if (width <= 0 || height <= 0) throw new InvalidOperationException("録画するものの大きさが取れない");
         try { audio = AudioRecorder.Start(audioPid, () => clock.IsRunning && !paused() ? clock.Elapsed : null); }
         catch (Exception e) { AudioFailure = e; } // 古い Windows・音の出る機器が無いなど。映像は録る
-        encoding = Task.Run(() => Encode(path, width, height, frames.GetConsumingEnumerable(), audio == null ? null : AudioChunks(audio), fps));
+        encoding = Task.Run(() => Encode(path, width, height, frames.GetConsumingEnumerable(), audio == null ? null : AudioChunks(audio), fps, spare.Add));
         loop = new Thread(CaptureLoop) { IsBackground = true, Name = "video-capture" };
         loop.Start();
         started.Wait(); // 最初のフレームが揃うまで待つ(CurrentTime を操作の時刻と合わせるため)
@@ -179,7 +181,7 @@ sealed class VideoRecorder
                             if (sources.TryGetValue(h, out var s)) s.DrawTo(canvas, width, height, r.Left - at.Left, r.Top - at.Top, input.Blend);
                     }
                     if (Resting()) continue; // 合成している間に止められたら、その絵は使わない
-                    var frame = (Nv12.FromBgra(canvas, width, height), TimeSpan.FromSeconds((double)index / fps));
+                    var frame = (Nv12.FromBgra(canvas, width, height, spare.TryTake(out var buffer) ? buffer : null), TimeSpan.FromSeconds((double)index / fps));
                     while (!frames.TryAdd(frame, 100))
                         if (encoding.IsCompleted) return; // エンコードに失敗して誰も読まない。待ち続けると Stop が返らない
                     next = index + 1;
@@ -220,9 +222,10 @@ sealed class VideoRecorder
     /// 色の変換は Windows に任せない(理由は Nv12 を参照)。
     /// frames は必要になった分だけ読むので、録画中のフレームを待ちながら渡してもよい。
     /// audio(PCM と、動画上の時刻。形式は AudioRecorder のもの)があれば AAC で入れる。fps はフレームレート(frames の時刻の間隔と揃える)。
+    /// recycle には、エンコーダーが使い終えたフレームの NV12 を渡す(使い回してよい)。
     /// </summary>
     public static async Task Encode(string path, int width, int height, IEnumerable<(byte[] Nv12, TimeSpan Time)> frames,
-        IEnumerable<(byte[] Pcm, TimeSpan Time)>? audio = null, int fps = FrameRate.Default)
+        IEnumerable<(byte[] Pcm, TimeSpan Time)>? audio = null, int fps = FrameRate.Default, Action<byte[]>? recycle = null)
     {
         var props = VideoEncodingProperties.CreateUncompressed(MediaEncodingSubtypes.Nv12, (uint)width, (uint)height);
         props.FrameRate.Numerator = (uint)fps;
@@ -242,6 +245,7 @@ sealed class VideoRecorder
             var (data, time) = isSound ? nextSound!.Current : nextFrame.Current;
             var sample = MediaStreamSample.CreateFromBuffer(data.AsBuffer(), time);
             sample.Duration = isSound ? TimeSpan.FromSeconds((double)data.Length / AudioRecorder.BlockAlign / AudioRecorder.Rate) : TimeSpan.FromSeconds(1.0 / fps);
+            if (!isSound && recycle != null) sample.Processed += (_, _) => recycle(data);
             e.Request.Sample = sample;
         };
 

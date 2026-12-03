@@ -25,13 +25,14 @@ public static class Nv12
     /// </summary>
     public static bool IsBt709(int width, int height) => width > 1024 || height > 576;
 
-    /// <summary>width・height は偶数。</summary>
-    public static byte[] FromBgra(byte[] bgra, int width, int height)
+    /// <summary>width・height は偶数。録画では毎フレームになるので、書き先 buffer を使い回せる(大きさが違えば新しく作る)。</summary>
+    public static byte[] FromBgra(byte[] bgra, int width, int height, byte[]? buffer = null)
     {
         if (width % 2 != 0 || height % 2 != 0) throw new ArgumentException("NV12 は縦横とも偶数");
         var m = IsBt709(width, height) ? Bt709 : Bt601;
         var stride = width * 4;
-        var dst = new byte[width * height * 3 / 2];
+        var size = width * height * 3 / 2;
+        var dst = buffer?.Length == size ? buffer : new byte[size];
         for (var y = 0; y < height; y += 2)
         {
             var top = bgra.AsSpan(y * stride, stride);
