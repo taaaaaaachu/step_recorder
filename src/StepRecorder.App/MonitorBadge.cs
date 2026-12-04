@@ -34,7 +34,6 @@ sealed class MonitorBadge : Window
         {
             BorderBrush = red,
             BorderThickness = new Thickness(10),
-            CornerRadius = new CornerRadius(26), // 内側の角が文字の背景と同じ 16 になるよう、枠の太さ 10 を足す
             Child = new Border
             {
                 Background = red,
