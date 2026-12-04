@@ -37,6 +37,7 @@ sealed class MonitorBadge : Window
             Child = new Border
             {
                 Background = red,
+                CornerRadius = new CornerRadius(16),
                 Padding = new Thickness(32, 12, 32, 12),
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
