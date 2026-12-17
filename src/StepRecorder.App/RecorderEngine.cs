@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
+using System.Windows.Media.Imaging;
 using StepRecorder.Core;
 using static StepRecorder.App.Native;
 
@@ -69,6 +70,9 @@ sealed class RecorderEngine
 
     /// <summary>動画のステップを録り始めた(true)・録り終えた(false)。ワーカースレッドから呼ばれる。</summary>
     public event Action<bool>? ClipChanged;
+
+    /// <summary>録画が途中で続けられなくなった。ワーカースレッドから呼ばれる。</summary>
+    public event Action? VideoFailed;
 
     /// <summary>existing を渡すと、その記録の続きとして末尾に足す(続けて記録)。番号は既存の続きになるのでファイル名はぶつからない。</summary>
     public RecorderEngine(CaptureTarget target, string dir, Settings settings, Session? existing = null)
@@ -161,9 +165,10 @@ sealed class RecorderEngine
         clip = null;
         try
         {
-            recorder.Stop();
+            recorder.Stop(Log);
             // ポスター(再生前に見せる画像)は動画の最初のフレーム
-            var poster = VideoClips.Frame(Path.Combine(dir, step.VideoFile!), TimeSpan.Zero);
+            BitmapSource poster = null!;
+            SlowWait.Run("動画の最初のフレームの取り出し", () => poster = VideoClips.Frame(Path.Combine(dir, step.VideoFile!), TimeSpan.Zero), Log);
             WindowCapture.SavePng(poster, Path.Combine(dir, step.ImageFile));
             (step.ImageWidth, step.ImageHeight) = (poster.PixelWidth, poster.PixelHeight);
         }
@@ -188,10 +193,28 @@ sealed class RecorderEngine
     {
         var recorder = target.StartVideo(root, Path.Combine(dir, file), captureCursor, () => paused, fps);
         if (recorder.AudioFailure is { } e) Log(new InvalidOperationException($"{file} の音を録れませんでした", e));
+        recorder.Failure.ContinueWith(t => Enqueue(() => OnVideoFailed(recorder, t.Result)), TaskScheduler.Default);
         return recorder;
     }
 
-    void Log(Exception e) => File.AppendAllText(Path.Combine(dir, "error.log"), $"{DateTimeOffset.Now:O} {e}\n");
+    /// <summary>止めるまで気づけないと、その間の録画を丸ごと失うので、すぐに知らせる。</summary>
+    void OnVideoFailed(VideoRecorder recorder, Exception e)
+    {
+        var isClip = clip?.Recorder == recorder;
+        if (!isClip && full != recorder) return; // もう止めた
+        Log(new InvalidOperationException("録画が途中で止まりました", e));
+        VideoFailed?.Invoke();
+        if (isClip) StopClip();
+    }
+
+    void Log(Exception e) => Log(e.ToString());
+
+    readonly Lock logging = new(); // 止めるのを待っている間の見張り(SlowWait)は別のスレッドから書く
+
+    void Log(string text)
+    {
+        lock (logging) File.AppendAllText(Path.Combine(dir, "error.log"), $"{DateTimeOffset.Now:O} {text}\n");
+    }
 
     void StopVideos()
     {
@@ -203,7 +226,7 @@ sealed class RecorderEngine
     {
         if (full is not { } recorder) return;
         full = null;
-        recorder.Stop();
+        recorder.Stop(Log);
         rec.Session.Videos.Add(fullVideo!); // 書き終えられたときだけ記録に載せる
     }
 

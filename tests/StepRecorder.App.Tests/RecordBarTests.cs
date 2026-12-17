@@ -232,6 +232,19 @@ public sealed class RecordBarTests : IDisposable
         Assert.False(IsOpen()); // ホットキーで操作しても出てこない
     }
 
+    [DesktopFact]
+    public void 録画が途中で止まったら_バーを出したままにして知らせる()
+    {
+        Directory.CreateDirectory(Path.Combine(dir, "video.mp4")); // 同名のフォルダがあるので書けない
+        Show(RecordMode.Video);
+        Assert.True(Until(() => On(b => b.State.Text).Contains("録画が途中で止まりました")), "知らせが出ない");
+        Wait(3000); // 普段なら引っ込んでいる
+        Assert.True(IsOpen());
+        Snapshot("bar-video-failed");
+        var (panel, window) = On(b => (b.Panel.ActualWidth, b.ActualWidth));
+        Assert.True(panel <= window, $"{panel} が {window} に収まらない");
+    }
+
     List<double> Track(Func<RecordBar, double> value, int ms)
     {
         var values = new List<double>();

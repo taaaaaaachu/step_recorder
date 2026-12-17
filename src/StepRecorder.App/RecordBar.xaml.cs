@@ -24,7 +24,8 @@ public partial class RecordBar : Window
     bool stopped;
     readonly System.Windows.Threading.DispatcherTimer clipTimer = new() { Interval = TimeSpan.FromSeconds(1) };
     readonly Stopwatch clipClock = new(); // 一時停止の間は進めない(動画の長さに合わせる)
-    readonly string recordingLabel;
+    readonly string normalLabel;
+    string recordingLabel; // 一時停止していないときに出す文言
 
     readonly Brush recordingTab = new SolidColorBrush(Color.FromRgb(0xE0, 0x40, 0x40));
     readonly AutoHide autoHide = new();
@@ -56,6 +57,7 @@ public partial class RecordBar : Window
         (settings.DefaultMode == RecordMode.Manual ? ModeManual : ModeClick).IsChecked = true;
         engine.StepCountChanged += n => Dispatcher.BeginInvoke(() => Count.Text = $"{n} 枚");
         engine.ClipChanged += recording => Dispatcher.BeginInvoke(() => OnClipChanged(recording));
+        engine.VideoFailed += () => Dispatcher.BeginInvoke(OnVideoFailed);
         clipTimer.Tick += (_, _) => ShowClipTime();
         if (settings.DefaultMode == RecordMode.Video)
         {
@@ -63,7 +65,7 @@ public partial class RecordBar : Window
             ModeGroup.Visibility = ClipButton.Visibility = Visibility.Collapsed;
             State.Text = "● 記録中(録画)";
         }
-        recordingLabel = State.Text;
+        recordingLabel = normalLabel = State.Text;
         Count.Text = $"{engine.StepCount} 枚"; // 続けて記録なら前の分から
         Loaded += (_, _) => CenterPanel();
         ContentRendered += (_, _) =>
@@ -357,11 +359,27 @@ public partial class RecordBar : Window
             ShowTabState();
             return;
         }
+        ShowLabel(normalLabel); // 前の録画が失敗していても、録り直せた
         clipClock.Restart();
         if (engine.Paused) clipClock.Stop();
         clipTimer.Start();
         ShowClipTime();
         ShowTabState();
+    }
+
+    /// <summary>録画が途中で止まったことを、バーを出したままにして知らせる。前面を奪わず、録っている画面の邪魔もしない。</summary>
+    void OnVideoFailed()
+    {
+        if (stopped) return;
+        ShowLabel("⚠ 録画が途中で止まりました");
+        PinButton.IsChecked = true; // 引っ込んでいると気づけない。ピンを外せば引っ込む
+        BarTab_Click(this, new());
+    }
+
+    void ShowLabel(string label)
+    {
+        recordingLabel = label;
+        if (!engine.Paused) State.Text = label;
     }
 
     // ボタンのアイコン(Segoe Fluent Icons の字)

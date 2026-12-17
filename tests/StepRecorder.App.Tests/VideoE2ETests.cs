@@ -118,9 +118,42 @@ public sealed class VideoE2ETests : IDisposable
 
         var rec = VideoRecorder.Start(target.MainWindowHandle, path, cursor: false);
         Wait(3000); // フレームの待ち行列(2 秒分)が一杯になる
-        var stop = Task.Run(() => Record.Exception(rec.Stop));
+        var stop = Task.Run(() => Record.Exception(() => rec.Stop()));
         Assert.True(stop.Wait(5000), "停止が終わらない");
         Assert.NotNull(stop.Result);
+    }
+
+    /// <summary>録画のスレッドが死んだまま録り続けると、音だけが溜まり、止めるときに終わらなくなる。</summary>
+    [DesktopFact]
+    public void 録画が途中で失敗したら_すぐに知らせて動画を閉じる()
+    {
+        using var window = new ColorWindow(Colors.Blue);
+        var path = Path.Combine(dir, "video.mp4");
+        var fail = false;
+        var rec = VideoRecorder.Start(window.Handle, path, cursor: false,
+            () => Volatile.Read(ref fail) && Thread.CurrentThread.Name == "video-capture" ? throw new IOException("わざと") : false);
+        Wait(1000);
+        Assert.False(rec.Failure.IsCompleted);
+        Volatile.Write(ref fail, true);
+        Assert.True(rec.Failure.Wait(3000), "知らせが来ない");
+        Assert.Equal("わざと", rec.Failure.Result.Message);
+        Wait(2000);
+
+        var stop = Task.Run(() => Record.Exception(() => rec.Stop()));
+        Assert.True(stop.Wait(5000), "停止が終わらない");
+        Assert.Equal("わざと", stop.Result?.InnerException?.Message);
+        Assert.InRange(VideoInfo(path).Duration.TotalSeconds, 0.7, 2.0); // 失敗したあとの 2 秒は入らない
+    }
+
+    [DesktopFact]
+    public void 停止に時間がかかっていれば_どこで待っているかを知らせる()
+    {
+        using var window = new ColorWindow(Colors.Blue);
+        var rec = VideoRecorder.Start(window.Handle, Path.Combine(dir, "video.mp4"), cursor: false, fps: 5);
+        Wait(500);
+        var slow = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        rec.Stop(slow.Enqueue, TimeSpan.Zero);
+        Assert.Contains(slow, s => s.Contains("終わりません(動画 00:00:0") && s.Contains("エンコード"));
     }
 
     [DesktopFact]

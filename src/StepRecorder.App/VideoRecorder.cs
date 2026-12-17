@@ -54,8 +54,13 @@ sealed class VideoRecorder
     readonly AudioRecorder? audio;
     volatile bool stopping;
     long stoppedAt; // 止めたときの動画上の時刻(Ticks)。音はここまで書く
+    long audioAt; // 音をどこまでエンコーダーに渡したか(Ticks)
     volatile object origin; // 動画に当たるスクリーン上の範囲(RECT)。録画のスレッドが更新し、ToVideo が読む
-    Exception? error;
+    volatile Exception? error;
+    readonly TaskCompletionSource<Exception> failure = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>録画が途中で続けられなくなったら、その理由で完了する(うまくいっている間は完了しない)。</summary>
+    public Task<Exception> Failure => failure.Task;
 
     /// <summary>録画開始からの、一時停止を除いた経過時間(動画上の時刻と同じ)。</summary>
     public TimeSpan CurrentTime => clock.Elapsed;
@@ -75,9 +80,10 @@ sealed class VideoRecorder
         origin = frame;
         (width, height) = (frame.Width & ~1, frame.Height & ~1); // H.264 は縦横とも偶数
         if (width <= 0 || height <= 0) throw new InvalidOperationException("録画するものの大きさが取れない");
-        try { audio = AudioRecorder.Start(audioPid, () => clock.IsRunning && !paused() ? clock.Elapsed : null); }
+        try { audio = AudioRecorder.Start(audioPid, () => clock.IsRunning && error == null && !paused() ? clock.Elapsed : null); }
         catch (Exception e) { AudioFailure = e; } // 古い Windows・音の出る機器が無いなど。映像は録る
         encoding = Task.Run(() => Encode(path, width, height, frames.GetConsumingEnumerable(), audio == null ? null : AudioChunks(audio), fps, spare.Add));
+        encoding.ContinueWith(t => failure.TrySetResult(t.Exception!.GetBaseException()), TaskContinuationOptions.OnlyOnFaulted);
         loop = new Thread(CaptureLoop) { IsBackground = true, Name = "video-capture" };
         loop.Start();
         started.Wait(); // 最初のフレームが揃うまで待つ(CurrentTime を操作の時刻と合わせるため)
@@ -117,17 +123,25 @@ sealed class VideoRecorder
         return x >= 0 && y >= 0 && x < width && y < height ? new(x, y) : null;
     }
 
-    /// <summary>録画を止め、mp4 を書き終えるまで待つ。</summary>
-    public void Stop()
+    /// <summary>録画を止め、mp4 を書き終えるまで待つ。長くかかっている間、どこで待っているかを slow に知らせる(slowAfter は知らせるまでの時間)。</summary>
+    public void Stop(Action<string>? slow = null, TimeSpan? slowAfter = null)
     {
-        Interlocked.Exchange(ref stoppedAt, clock.Elapsed.Ticks);
-        stopping = true;
-        loop.Join();
-        audio?.Dispose();
+        EndTime();
+        string State() => $"動画 {clock.Elapsed:hh\\:mm\\:ss}、待っているフレーム {frames.Count}、渡した音 {TimeSpan.FromTicks(Interlocked.Read(ref audioAt)):hh\\:mm\\:ss}、エンコード {encoding.Status}";
+        SlowWait.Run("画面の取り込みの停止", loop.Join, slow, State, slowAfter);
+        SlowWait.Run("録音の停止", () => audio?.Dispose(), slow, State, slowAfter);
         frames.CompleteAdding();
-        Task.WaitAny(encoding);
+        SlowWait.Run("mp4 の書き終え", () => Task.WaitAny(encoding), slow, State, slowAfter);
         if (error != null) throw new InvalidOperationException("録画に失敗した", error); // エンコードの失敗(フレームが無い)より、その原因を伝える
         encoding.GetAwaiter().GetResult();
+    }
+
+    /// <summary>今を動画の終わりにする。途中で失敗していれば、そのときのまま。</summary>
+    void EndTime()
+    {
+        if (stopping) return;
+        Interlocked.Exchange(ref stoppedAt, clock.Elapsed.Ticks);
+        stopping = true;
     }
 
     // ---- キャプチャ ----
@@ -190,7 +204,14 @@ sealed class VideoRecorder
                 if (wait > TimeSpan.Zero) Thread.Sleep(wait);
             }
         }
-        catch (Exception e) { error = e; }
+        catch (Exception e)
+        {
+            error = e;
+            // ここで動画を閉じる。開けたままだと、止めるまで音だけが溜まり続ける
+            EndTime();
+            frames.CompleteAdding();
+            failure.TrySetResult(e);
+        }
         finally
         {
             foreach (var s in sources.Values) s.Dispose();
@@ -211,6 +232,7 @@ sealed class VideoRecorder
             while (!stopping && clock.Elapsed < at + AudioChunk + AudioLag) Thread.Sleep(10); // 一時停止中は時計が止まっているので待ち続ける
             var end = stopping ? TimeSpan.FromTicks(Interlocked.Read(ref stoppedAt)) : TimeSpan.MaxValue;
             if (at >= end) yield break;
+            Interlocked.Exchange(ref audioAt, at.Ticks);
             yield return (audio.Timeline.Take(at + AudioChunk < end ? at + AudioChunk : end), at);
         }
     }
