@@ -34,6 +34,7 @@ abstract class CaptureTarget
     /// <summary>手動撮影・録画ボタンで操作中とみなすウィンドウ。撮れるものが無ければ false。last は最後に撮ったウィンドウ。</summary>
     public abstract bool TryGetActiveWindow(nint last, out nint window);
 
+    /// <summary>window を操作したものとして撮る。アプリで window がもう見えなければ、代わりに撮ったものが Shot.Window に入る。</summary>
     public abstract Shot? Capture(nint window, bool cursor);
 
     public abstract VideoRecorder StartVideo(nint window, string path, bool cursor, Func<bool> paused, int fps);
@@ -89,7 +90,7 @@ sealed class AppTarget(Process process) : CaptureTarget
         return window != 0;
     }
 
-    public override Shot? Capture(nint window, bool cursor) => WindowCapture.Capture(Existing(window), cursor, app);
+    public override Shot? Capture(nint window, bool cursor) => WindowCapture.Capture(window, cursor, app);
 
     public override VideoRecorder StartVideo(nint window, string path, bool cursor, Func<bool> paused, int fps) =>
         VideoRecorder.Start(app.MainWindow(prefer: window), path, cursor, paused, app, fps);

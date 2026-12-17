@@ -12,9 +12,9 @@ namespace StepRecorder.App;
 
 /// <summary>
 /// 撮影結果。Image はアプリ全体(対象プロセスの見えているウィンドウをすべて重ねたもの)かモニター全体で、
-/// Bounds はその画像に当たるスクリーン上の矩形。Focus は操作したウィンドウのスクリーン上の矩形。
+/// Bounds はその画像に当たるスクリーン上の矩形。Focus は操作したウィンドウ Window のスクリーン上の矩形。
 /// </summary>
-sealed record Shot(BitmapSource Image, RECT Bounds, RECT Focus)
+sealed record Shot(BitmapSource Image, RECT Bounds, RECT Focus, nint Window)
 {
     /// <summary>操作したウィンドウを切り出すトリミング範囲。画像全体と同じか、画像に載っていなければ null。</summary>
     public PixelRect? Crop => Geometry.CropFor(Bounds.ToPixelRect(), Focus.ToPixelRect());
@@ -31,24 +31,36 @@ static class WindowCapture
     /// focus を含むアプリ全体を撮る。同じアプリの見えているウィンドウ(メインウィンドウ・ダイアログ・メニューなど)を
     /// Z オーダーの奥から順に重ねる。画面の外に置かれたウィンドウは含めない。
     /// cursor なら、撮った瞬間のマウスカーソルも重ねて描く(PrintWindow ではカーソルは写らないため)。
+    /// 閉じた・隠れたウィンドウは PrintWindow が真っ黒に描くので写さない。focus がそうなら、今見えているウィンドウで代える(Shot.Window)。
     /// </summary>
     public static Shot? Capture(nint focus, bool cursor = false, AppProcesses? app = null)
     {
-        if (focus == 0 || !IsWindow(focus) || IsIconic(focus)) return null;
-        var frame = FrameBounds(focus);
-        if (frame.Width <= 0 || frame.Height <= 0) return null;
-        var windows = AppWindows(focus, app ?? new AppProcesses(ProcessId(focus)));
-
-        var u = frame;
-        foreach (var (_, r) in windows) u = Union(u, r);
-
-        var image = Render(u, cursor, (dc, screen) =>
+        if (focus == 0) return null;
+        app ??= new AppProcesses(ProcessId(focus));
+        for (var retry = 3; ; retry--)
         {
-            BitBlt(dc, 0, 0, u.Width, u.Height, 0, 0, 0, WHITENESS); // ウィンドウ同士の隙間は白にする
-            foreach (var (h, r) in windows) Draw(h, r, u, dc, screen);
-        });
-        return new Shot(image, u, frame);
+            if (!IsWindowVisible(focus)) focus = Shown(app);
+            if (focus == 0 || IsIconic(focus)) return null;
+            var frame = FrameBounds(focus);
+            if (frame.Width <= 0 || frame.Height <= 0) return null;
+            var windows = AppWindows(focus, app);
+
+            var u = frame;
+            foreach (var (_, r) in windows) u = Union(u, r);
+
+            var gone = false;
+            var image = Render(u, cursor, (dc, screen) =>
+            {
+                BitBlt(dc, 0, 0, u.Width, u.Height, 0, 0, 0, WHITENESS); // ウィンドウ同士の隙間は白にする
+                foreach (var (h, r) in windows) gone |= !Draw(h, r, u, dc, screen);
+            });
+            if (!gone || retry == 0) return new Shot(image, u, frame, focus); // 撮っている間に閉じたものがあれば、残ったもので撮り直す
+        }
     }
+
+    /// <summary>app の見えているウィンドウ。メインウィンドウらしいものが無ければ、一番手前のもの。無ければ 0。</summary>
+    static nint Shown(AppProcesses app) =>
+        app.MainWindow() is var main && main != 0 ? main : AppWindows(0, app).LastOrDefault().Hwnd;
 
     /// <summary>
     /// モニター(bounds)に見えているものをそのまま撮る。操作したウィンドウ focus の範囲は Shot.Focus に入れる。
@@ -58,7 +70,7 @@ static class WindowCapture
     {
         var image = Render(bounds, cursor, (dc, screen) =>
             BitBlt(dc, 0, 0, bounds.Width, bounds.Height, screen, bounds.Left, bounds.Top, SRCCOPY));
-        return new Shot(image, bounds, FrameBounds(focus));
+        return new Shot(image, bounds, FrameBounds(focus), focus);
     }
 
     /// <summary>スクリーン上の u に当たる画像を draw に描かせる。cursor なら最後にカーソルを重ねる。</summary>
@@ -132,20 +144,24 @@ static class WindowCapture
         return v;
     }
 
-    /// <summary>hwnd を描き、見えている範囲 visible だけを合成先に写す。</summary>
-    static void Draw(nint hwnd, RECT visible, RECT u, nint dst, nint screen)
+    /// <summary>hwnd を描き、見えている範囲 visible だけを合成先に写す。描き終えるまでに閉じた・隠れたなら写さずに false。</summary>
+    static bool Draw(nint hwnd, RECT visible, RECT u, nint dst, nint screen)
     {
-        if (!GetWindowRect(hwnd, out var wr) || wr.Width <= 0 || wr.Height <= 0) return;
+        if (!GetWindowRect(hwnd, out var wr)) return false;
+        if (wr.Width <= 0 || wr.Height <= 0) return true;
         var dc = CreateCompatibleDC(screen);
         var bmp = CreateCompatibleBitmap(screen, wr.Width, wr.Height);
         var old = SelectObject(dc, bmp);
         try
         {
-            if (!PrintWindowScaled(hwnd, dc, wr, screen))
+            var printed = PrintWindowScaled(hwnd, dc, wr, screen);
+            if (!IsWindowVisible(hwnd)) return false; // 成功を返しても真っ黒なことがある
+            if (!printed)
                 BitBlt(dc, 0, 0, wr.Width, wr.Height, screen, wr.Left, wr.Top, SRCCOPY); // 描けないウィンドウは画面から
             else visible = WithoutBlackEdges(dc, visible, wr);
             BitBlt(dst, visible.Left - u.Left, visible.Top - u.Top, visible.Width, visible.Height,
                 dc, visible.Left - wr.Left, visible.Top - wr.Top, SRCCOPY);
+            return true;
         }
         finally
         {

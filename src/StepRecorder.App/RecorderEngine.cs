@@ -11,7 +11,8 @@ namespace StepRecorder.App;
 
 /// <summary>
 /// 記録エンジン。フックはフック専用スレッドで受けてすぐ返し(返すのが遅いと Windows にフックを外される)、
-/// 撮影・UI Automation・保存はすべてワーカースレッドで順番に処理する。Recording を触るのはワーカーだけ。
+/// UI Automation・保存はすべてワーカースレッドで順番に処理する。Recording を触るのはワーカーだけ。
+/// クリックの撮影だけは、前の処理を待つ間にダイアログが閉じたり開いたりしないよう、撮影専用のスレッドで押した直後に撮る。
 /// </summary>
 sealed class RecorderEngine
 {
@@ -23,7 +24,8 @@ sealed class RecorderEngine
     readonly HashSet<(HotkeyModifiers, int)> ownHotkeys = []; // 記録用のホットキー自体は記録しない
     readonly Recording rec;
     readonly BlockingCollection<Action> queue = new();
-    readonly Thread worker, hookThread;
+    readonly BlockingCollection<Task<Taken?>> shots = new();
+    readonly Thread worker, hookThread, shooter;
     readonly ManualResetEventSlim hookReady = new();
     uint hookThreadId;
 
@@ -48,6 +50,7 @@ sealed class RecorderEngine
 
     // 動画(ワーカー専用)。clip はホットキーで録っている途中の動画のステップ、full は録画モードの全編(書き終えたら記録に載せる)
     (VideoRecorder Recorder, Step Step)? clip;
+    volatile bool clipping; // clip があるか(フックスレッドが見る)
     VideoRecorder? full;
     FullVideo? fullVideo;
 
@@ -92,6 +95,8 @@ sealed class RecorderEngine
         flushTimer = new Timer(_ => Enqueue(Flush));
         worker = new Thread(Work) { IsBackground = true, Name = "recorder-worker" };
         worker.SetApartmentState(ApartmentState.STA); // WPF の画像処理用
+        shooter = new Thread(() => { foreach (var shot in shots.GetConsumingEnumerable()) shot.RunSynchronously(); }) { IsBackground = true, Name = "recorder-shooter" };
+        shooter.SetApartmentState(ApartmentState.STA);
         hookThread = new Thread(HookLoop) { IsBackground = true, Name = "recorder-hooks" };
     }
 
@@ -107,6 +112,7 @@ sealed class RecorderEngine
     public void Start()
     {
         worker.Start();
+        shooter.Start();
         if (recordVideo) Enqueue(StartFullVideo);
         hookThread.Start();
         hookReady.Wait();
@@ -114,10 +120,20 @@ sealed class RecorderEngine
 
     public void CaptureManual() => Enqueue(() =>
     {
+        // 入力欄の読み取り(Flush)は時間がかかることがあるので、先に撮る
+        var taken = clip == null && target.TryGetActiveWindow(lastTargetRoot, out var root) ? Take(root) : null;
         Flush();
-        if (clip != null || !target.TryGetActiveWindow(lastTargetRoot, out var root)) return;
-        if (target.Capture(root, captureCursor) is { } shot) AddShot(CaptureTrigger.Manual, root, shot, null);
+        if (taken != null) AddShot(CaptureTrigger.Manual, taken, null);
     });
+
+    /// <summary>撮ったものと、撮ったときのウィンドウの情報(保存するころにはもう閉じていることがある)。</summary>
+    sealed record Taken(Shot Shot, WindowInfo Window);
+
+    Taken? Take(nint root)
+    {
+        var window = target.Describe(root);
+        return target.Capture(root, captureCursor) is { } shot ? new(shot, shot.Window == root ? window : target.Describe(shot.Window)) : null;
+    }
 
     /// <summary>記録を止め、溜まった処理を終えてからセッションを返す。stage にはいま何をしているかを知らせる(ワーカースレッドからも呼ぶ)。</summary>
     public Session Stop(Action<string>? stage = null)
@@ -134,6 +150,8 @@ sealed class RecorderEngine
         });
         queue.CompleteAdding();
         worker.Join();
+        shots.CompleteAdding();
+        shooter.Join();
         return rec.Session;
     }
 
@@ -154,6 +172,7 @@ sealed class RecorderEngine
             recorder.Width, recorder.Height, DateTimeOffset.Now);
         step.VideoFile = file;
         clip = (recorder, step);
+        clipping = true;
         lastTargetRoot = root;
         StepCountChanged?.Invoke(rec.Session.Steps.Count);
         ClipChanged?.Invoke(true);
@@ -163,6 +182,7 @@ sealed class RecorderEngine
     {
         if (clip is not var (recorder, step)) return;
         clip = null;
+        clipping = false;
         try
         {
             recorder.Stop(Log);
@@ -303,19 +323,27 @@ sealed class RecorderEngine
                             _ => (MouseButton.Left, MouseAction.Left),
                         };
                         var ev = new ClickEvent(DateTimeOffset.Now, new(info.pt.X, info.pt.Y), button);
-                        var mode = Mode;
                         holding = true;
-                        Enqueue(() =>
-                        {
-                            Flush();
-                            held = RecordMouse(info.pt, action, pressed);
-                            if (mode != RecordMode.Manual) OnClick(root, ev, pressed);
-                        });
+                        Press(root, ev, action, pressed);
                         break;
                 }
             }
         }
         return CallNextHookEx(0, n, w, l);
+    }
+
+    /// <summary>root の上でボタンを押した。撮るのは今すぐ始め、残りはワーカーで順番に処理する。</summary>
+    internal void Press(nint root, ClickEvent ev, MouseAction action, long pressed)
+    {
+        var shoots = Mode != RecordMode.Manual;
+        Task<Taken?>? shot = null;
+        if (shoots && !clipping) shots.Add(shot = new(() => Take(root)));
+        Enqueue(() =>
+        {
+            Flush();
+            held = RecordMouse(new() { X = ev.ScreenPoint.X, Y = ev.ScreenPoint.Y }, action, pressed);
+            if (shoots) OnClick(root, ev, pressed, shot);
+        });
     }
 
     nint KeyProc(int n, nint w, nint l)
@@ -339,7 +367,7 @@ sealed class RecorderEngine
 
     // ---- ワーカースレッド ----
 
-    void OnClick(nint root, ClickEvent ev, long pressed)
+    void OnClick(nint root, ClickEvent ev, long pressed, Task<Taken?>? shot)
     {
         if (clip != null)
         {
@@ -358,8 +386,9 @@ sealed class RecorderEngine
             lastClick = null;
             return;
         }
-        if (target.Capture(root, captureCursor) is not { } shot) return;
-        var b = shot.Bounds;
+        // 録画ボタンの動画を止めている間に押したものは撮り始めていないので、ここで撮る
+        if ((shot == null ? Take(root) : shot.GetAwaiter().GetResult()) is not { } taken) return;
+        var b = taken.Shot.Bounds;
         var click = new Operation
         {
             Kind = OperationKind.Click,
@@ -368,7 +397,7 @@ sealed class RecorderEngine
             Point = new(ev.ScreenPoint.X - b.Left, ev.ScreenPoint.Y - b.Top),
             Element = Uia.Info(Uia.FromPoint(ev.ScreenPoint.X, ev.ScreenPoint.Y), b),
         };
-        lastClickStep = AddShot(CaptureTrigger.Click, root, shot, click);
+        lastClickStep = AddShot(CaptureTrigger.Click, taken, click);
         lastClick = ev;
     }
 
@@ -461,12 +490,13 @@ sealed class RecorderEngine
     }
 
 
-    Step AddShot(CaptureTrigger trigger, nint root, Shot shot, Operation? op)
+    Step AddShot(CaptureTrigger trigger, Taken taken, Operation? op)
     {
-        lastTargetRoot = root;
+        var shot = taken.Shot;
+        lastTargetRoot = shot.Window;
         var file = rec.NextImageFile;
         WindowCapture.SavePng(shot.Image, Path.Combine(dir, file));
-        var step = rec.AddStep(trigger, target.Describe(root), file,
+        var step = rec.AddStep(trigger, taken.Window, file,
             shot.Image.PixelWidth, shot.Image.PixelHeight, DateTimeOffset.Now, op);
         step.Crop = shot.Crop; // 画像はアプリ全体。ダイアログなどを操作したときは、そのウィンドウだけが見えるようにトリミングしておく
         (step.VideoTime, step.TimelineVideo) = (full?.CurrentTime, fullVideo?.File); // 録画モードなら、編集画面のタイムラインに目盛りを付ける

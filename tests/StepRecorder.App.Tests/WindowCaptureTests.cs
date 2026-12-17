@@ -1,5 +1,9 @@
 using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Windows.Automation;
 using System.Windows.Media;
+using StepRecorder.Core;
 using static StepRecorder.App.Tests.Desktop;
 
 namespace StepRecorder.App.Tests;
@@ -42,4 +46,96 @@ public sealed class WindowCaptureTests : IDisposable
             Assert.True(Math.Abs(c.R - Colors.Lime.R) <= 6 && Math.Abs(c.G - Colors.Lime.G) <= 6 && Math.Abs(c.B - Colors.Lime.B) <= 6, $"({x},{y}) が {c}");
         }
     }
+
+    /// <summary>隠れたウィンドウを PrintWindow で描かせると真っ黒になる。</summary>
+    [DesktopFact]
+    public void 撮るまでに隠れたダイアログは_黒く写さず残ったウィンドウを撮る()
+    {
+        var (main, dialog) = OpenDialog();
+        var target = new AppTarget(sample!);
+        ShowWindow(dialog, 0 /*SW_HIDE*/);
+
+        var shot = target.Capture(dialog, false)!;
+        Assert.Equal(main, shot.Window);
+        Assert.Null(shot.Crop);
+        Assert.InRange(BlackRatio(shot), 0, 0.2);
+    }
+
+    [DesktopFact]
+    public void 撮っている最中に隠れても_黒く写らない()
+    {
+        var (_, dialog) = OpenDialog();
+        var target = new AppTarget(sample!);
+        for (var i = 0; i < 40; i++)
+        {
+            ShowWindow(dialog, 8 /*SW_SHOWNA*/);
+            Wait(60);
+            var delay = i; // 撮り始めてから隠すまでを少しずつずらす
+            var hide = Task.Run(() => { var sw = Stopwatch.StartNew(); while (sw.ElapsedMilliseconds < delay) { } ShowWindow(dialog, 0); });
+            var shot = target.Capture(dialog, false)!;
+            hide.Wait();
+            Assert.True(BlackRatio(shot) < 0.2, $"{delay} ms 後に隠したら {BlackRatio(shot):P0} が黒い");
+        }
+    }
+
+    /// <summary>前のステップの保存などを待ってから撮ると、その間にダイアログが閉じてしまう。</summary>
+    [DesktopFact]
+    public void 処理が溜まっていても_クリックは押した直後の画面を撮る()
+    {
+        var (_, dialog) = OpenDialog();
+        var dir = Path.Combine(Path.GetTempPath(), "sr-press-" + Guid.NewGuid());
+        Directory.CreateDirectory(dir);
+        try
+        {
+            var engine = new RecorderEngine(new AppTarget(sample!), dir, new Settings { DefaultMode = RecordMode.Click });
+            using var release = new ManualResetEventSlim();
+            engine.StepCountChanged += n => { if (n == 1) release.Wait(5000); }; // 1 枚目の処理が長引いていることにする
+            engine.Start();
+            engine.CaptureManual();
+            Wait(500);
+            var r = Native.FrameBounds(dialog);
+            engine.Press(dialog, new(DateTimeOffset.Now, new(r.Left + r.Width / 2, r.Bottom - 8), MouseButton.Left), MouseAction.Left, Stopwatch.GetTimestamp());
+            Wait(700);
+            ShowWindow(dialog, 0);
+            Wait(200);
+            release.Set();
+
+            var session = engine.Stop();
+            Assert.False(File.Exists(Path.Combine(dir, "error.log")));
+            Assert.Equal(2, session.Steps.Count);
+            Assert.Equal("確認", session.Steps[1].Window.Title);
+            Assert.NotNull(session.Steps[1].Crop); // ダイアログの範囲
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    /// <summary>テスト用アプリの確認ダイアログを、入力を送らずに開く。</summary>
+    (nint Main, nint Dialog) OpenDialog()
+    {
+        sample = Open(SampleExe);
+        var main = sample.MainWindowHandle;
+        var ok = (InvokePattern)Find(main, "okButton").GetCurrentPattern(InvokePattern.Pattern);
+        _ = Task.Run(() => { try { ok.Invoke(); } catch (Exception) { } }); // ダイアログが閉じるまで返らないことがある
+        var app = new AppProcesses((uint)sample.Id);
+        nint dialog = 0;
+        Assert.True(Until(() => (dialog = WindowCapture.AppWindows(main, app).Select(w => w.Hwnd).FirstOrDefault(h => Native.Text(h) == "確認")) != 0), "ダイアログが開かない");
+        Wait(500);
+        return (main, dialog);
+    }
+
+    static double BlackRatio(Shot shot)
+    {
+        var px = VideoE2ETests.Bgr24(shot.Image);
+        var crop = shot.Crop ?? new PixelRect(0, 0, shot.Image.PixelWidth, shot.Image.PixelHeight);
+        var black = 0;
+        for (var y = crop.Y; y < crop.Y + crop.Height; y++)
+            for (var x = crop.X; x < crop.X + crop.Width; x++)
+            {
+                var i = (y * shot.Image.PixelWidth + x) * 3;
+                if (px[i] < 9 && px[i + 1] < 9 && px[i + 2] < 9) black++;
+            }
+        return (double)black / (crop.Width * crop.Height);
+    }
+
+    [DllImport("user32.dll")] static extern bool ShowWindow(nint window, int show);
 }
