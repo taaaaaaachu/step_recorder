@@ -7,7 +7,8 @@ namespace StepRecorder.Core;
 /// </summary>
 public sealed class AudioTimeline(int sampleRate, int blockAlign)
 {
-    readonly List<byte> pending = []; // まだ Take していない分
+    readonly List<byte> pending = []; // head から先が、まだ Take していない分
+    int head;
     readonly long tolerance = sampleRate / 20; // これ以上遅れて届いたら、間を無音で埋める(届く時刻の揺れは見逃す)
     long written, taken; // 先頭からのサンプル数
 
@@ -33,8 +34,14 @@ public sealed class AudioTimeline(int sampleRate, int blockAlign)
             if (end <= taken) return [];
             if (written < end) Silence(end - written); // 遅れて届いた分は、そのあとに続ける
             var bytes = (int)(end - taken) * blockAlign;
-            var chunk = pending.GetRange(0, bytes).ToArray();
-            pending.RemoveRange(0, bytes);
+            var chunk = pending.GetRange(head, bytes).ToArray();
+            head += bytes;
+            // 渡すたびに前へ詰めると、溜まっているときに残り全部を毎回動かすことになる(10 分ぶん溜まると終わらない)。渡し済みが半分を超えたら詰める
+            if (head > pending.Count / 2)
+            {
+                pending.RemoveRange(0, head);
+                head = 0;
+            }
             taken = end;
             return chunk;
         }

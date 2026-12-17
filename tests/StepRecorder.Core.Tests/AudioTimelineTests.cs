@@ -49,6 +49,32 @@ public class AudioTimelineTests
     }
 
     [Fact]
+    public void 溜まった音を少しずつ取り出しても順序が変わらない()
+    {
+        var t = new AudioTimeline(100, 1);
+        var sound = Enumerable.Range(0, 1000).Select(i => (byte)(i * 7)).ToArray();
+        var taken = new List<byte>();
+        for (var i = 0; i < 10; i++) // 足すのと取り出すのを混ぜる。取り出す方が遅れて溜まっていく
+        {
+            t.Add(sound.AsSpan(i * 100, 100), S(i + 1));
+            taken.AddRange(t.Take(S((i + 1) * 0.3)));
+        }
+        for (var end = 3.1; end < 10.05; end += 0.1) taken.AddRange(t.Take(S(end)));
+        Assert.Equal(sound[..taken.Count], taken);
+        Assert.InRange(taken.Count, 990, 1000);
+    }
+
+    [Fact]
+    public void 長く溜まっていても取り出しに時間がかからない()
+    {
+        var t = new AudioTimeline(48000, 4);
+        for (var s = 1; s <= 600; s++) t.Add(new byte[48000 * 4], S(s)); // 10 分ぶん
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        for (var i = 1; i <= 6000; i++) t.Take(S(i / 10.0));
+        Assert.True(clock.Elapsed.TotalSeconds < 5, $"{clock.Elapsed.TotalSeconds:F1} 秒かかった"); // 渡すたびに詰めていたときは 30 秒以上
+    }
+
+    [Fact]
     public void 無音の印が付いたデータは中身を見ない()
     {
         var t = new AudioTimeline(100, 2);
