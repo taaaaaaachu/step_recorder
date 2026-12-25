@@ -155,6 +155,33 @@ public class TypingTrackerTests
     }
 
     [Theory]
+    [InlineData(null)] // 手を止めた
+    [InlineData(0x41)] // Ctrl+A
+    [InlineData(0x0D)] // 候補を選ぶ Enter
+    public void 打ち終えてから候補が選ばれても_続きが残る(int? vk)
+    {
+        Type(Id, Id, 1);
+        values["ID"] = "tok";
+        if (vk is { } k) Key(k == 0x0D ? Option : null, k);
+        else Add(tracker.Flush());
+        Type(Option, Option, 2);
+        values["ID"] = "osaka";
+        Add(tracker.Flush());
+        Assert.Equal(["ID=tok@1", "ID=osaka@2"], log);
+    }
+
+    [Fact]
+    public void 保存で欄が空になったあと一覧の項目に打っても_空の入力にしない()
+    {
+        Type(Id, Id, 1);
+        values["ID"] = "山田";
+        Key(null, 'S'); // Ctrl+S
+        values["ID"] = "";
+        Type(Option, Option, 2); Key(Option);
+        Assert.Equal(["ID=山田@1"], log);
+    }
+
+    [Theory]
     [InlineData('A')] // Ctrl+A
     [InlineData(0x25)] // Ctrl+Shift+←
     [InlineData(0x28)] // Alt+↓
@@ -166,7 +193,7 @@ public class TypingTrackerTests
         Type(Id, Id, 1);
         Type(Option, Option, 2);
         values["ID"] = "tok";
-        if (vk != 0) Key(vk == 0x0D ? Option : null, vk);
+        if (vk != 0) Key(vk is 0x0D or 0x76 ? Option : null, vk); // 修飾キー付きでは欄を調べない
         else { Add(tracker.Flush()); tracker.Leave(f => f == Id); }
         Type(Option, Option, 3);
         values["ID"] = "osaka";
@@ -178,7 +205,7 @@ public class TypingTrackerTests
     [InlineData(0x09, false)] // Tab
     [InlineData(0x0D, false)] // 入力欄での Enter
     [InlineData(0, false)] // ほかの所のクリック
-    [InlineData(0x77, true)] // 候補の出ない欄での F8(登録など)
+    [InlineData(0x77, true)] // 入力欄での F8(登録など)
     public void 離れたあとで一覧の項目に打っても_前の欄の入力にしない(int vk, bool plain)
     {
         Type(Id, Id, 1);
