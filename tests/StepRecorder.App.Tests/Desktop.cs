@@ -156,6 +156,25 @@ static class Desktop
     public static AutomationElement Find(nint hwnd, string automationId) =>
         Find(hwnd, new PropertyCondition(AutomationElement.AutomationIdProperty, automationId));
 
+    /// <summary>ドロップダウンから item を選ぶ。ほかのウィンドウが前に出ると閉じてしまうので、見つかるまで開き直す。</summary>
+    public static void Choose(nint hwnd, string combo, string item) => Choose(Find(hwnd, combo), name => name == item);
+
+    public static void Choose(AutomationElement box, Func<string, bool> item)
+    {
+        var list = (ExpandCollapsePattern)box.GetCurrentPattern(ExpandCollapsePattern.Pattern);
+        AutomationElement? found = null;
+        Assert.True(Until(() =>
+        {
+            list.Expand();
+            Wait(200);
+            return (found = box.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem))
+                .Cast<AutomationElement>().FirstOrDefault(i => item(i.Current.Name))) != null;
+        }), $"{box.Current.AutomationId} に選ぶものが無い");
+        ((SelectionItemPattern)found!.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        list.Collapse();
+        Wait(300);
+    }
+
     public static string ValueOf(nint hwnd, string automationId) =>
         ((ValuePattern)Find(hwnd, automationId).GetCurrentPattern(ValuePattern.Pattern)).Current.Value;
 

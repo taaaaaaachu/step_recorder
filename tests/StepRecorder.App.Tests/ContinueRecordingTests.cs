@@ -68,13 +68,7 @@ public sealed class ContinueRecordingTests : IDisposable
         // テスト用アプリを選んで始め、何も撮らずに止める
         main = Window(t => t == "step_recorder");
         var targets = main.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "Targets"));
-        ((ExpandCollapsePattern)targets.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
-        Wait(500);
-        var item = targets.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem))
-            .Cast<AutomationElement>().First(i => i.Current.Name.StartsWith("SampleTarget"));
-        ((SelectionItemPattern)item.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
-        ((ExpandCollapsePattern)targets.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
-        Wait(300);
+        Choose(targets, name => name.StartsWith("SampleTarget"));
         Press(main, "記録開始");
         Press(Window(t => t == "step_recorder 記録中"), "停止");
 

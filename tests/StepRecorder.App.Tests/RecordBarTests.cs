@@ -361,6 +361,8 @@ public sealed class RecordBarTests : IDisposable
         var m = Monitors.All().Single(x => x.Primary);
         using var cover = ColorWindow.Cover(m, Colors.Blue);
         ColorWindow.EnsureCovered(m);
+        // バーは対象のあるモニターに出るので、対象をメイン画面に置く
+        Native.SetWindowPos(sample.MainWindowHandle, 0, m.Bounds.X + 50, m.Bounds.Y + 100, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
         Show();
         WaitClosed();
         ColorWindow.EnsureCovered(m);

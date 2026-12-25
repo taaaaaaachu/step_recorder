@@ -39,13 +39,7 @@ public sealed class SettingsPersistTests : IDisposable
         // フレームレートは保存した値で出て、選び直すと保存される
         var fps = Find(main, "Fps");
         Assert.Equal("30fps", ((SelectionPattern)fps.GetCurrentPattern(SelectionPattern.Pattern)).Current.GetSelection()[0].Current.Name);
-        var expand = (ExpandCollapsePattern)fps.GetCurrentPattern(ExpandCollapsePattern.Pattern);
-        expand.Expand();
-        Wait(300);
-        ((SelectionItemPattern)fps.FindFirst(TreeScope.Descendants, new AndCondition(
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
-            new PropertyCondition(AutomationElement.NameProperty, "60fps"))).GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
-        expand.Collapse();
+        Choose(main, "Fps", "60fps");
 
         ((TogglePattern)Find(main, "CaptureCursor").GetCurrentPattern(TogglePattern.Pattern)).Toggle(); // 保存されたことの目印
         var open = (InvokePattern)Find(main, new PropertyCondition(AutomationElement.NameProperty, "記録を開く...")).GetCurrentPattern(InvokePattern.Pattern);

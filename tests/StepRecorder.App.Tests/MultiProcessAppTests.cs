@@ -200,13 +200,7 @@ public sealed class MultiProcessAppTests : IDisposable
         bool Selected() => ((SelectionPattern)combo.GetCurrentPattern(SelectionPattern.Pattern)).Current.GetSelection() is [{ Current.Name: var name }] && name == "SampleTarget — サンプル画面";
 
         Tab("Red"); // 開始画面を出したあとに開いたアプリ
-        list.Expand();
-        Wait(400);
-        var item = combo.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.NameProperty, "SampleTarget — サンプル画面"));
-        Assert.True(item != null, "あとから開いたアプリが一覧に無い");
-        ((SelectionItemPattern)item.GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
-        list.Collapse();
-        Wait(300);
+        Choose(app.MainWindowHandle, "Targets", "SampleTarget — サンプル画面");
 
         list.Expand(); // 作り直しても選んだまま
         Wait(400);
