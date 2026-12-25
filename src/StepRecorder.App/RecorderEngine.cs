@@ -381,7 +381,9 @@ sealed class RecorderEngine
         if (shoots && !clipping) shots.Add(shot = new(() => Take(root)));
         Enqueue(() =>
         {
-            FlushAndLeave();
+            Flush();
+            typing.Leave(f => Uia.Info(f.Element)?.Rect is { } r
+                && ev.ScreenPoint.X >= r.X && ev.ScreenPoint.X < r.X + r.Width && ev.ScreenPoint.Y >= r.Y && ev.ScreenPoint.Y < r.Y + r.Height);
             held = RecordMouse(new() { X = ev.ScreenPoint.X, Y = ev.ScreenPoint.Y }, action, pressed);
             if (shoots) OnClick(root, ev, pressed, shot, element!.GetAwaiter().GetResult());
         });
@@ -452,13 +454,12 @@ sealed class RecorderEngine
     {
         var mods = (ctrl ? HotkeyModifiers.Ctrl : 0) | (alt ? HotkeyModifiers.Alt : 0) | (shift ? HotkeyModifiers.Shift : 0) | (win ? HotkeyModifiers.Win : 0);
         if (ownHotkeys.Contains((mods, vk))) return;
-        var imeOpen = ImeOpen(fg);
-        var (kind, name) = KeyClassifier.Classify(vk, ctrl, alt, shift, win, imeOpen);
+        var (kind, name) = KeyClassifier.Classify(vk, ctrl, alt, shift, win, ImeOpen(fg));
         FocusedField? now = null;
         if (kind == KeyKind.Shortcut)
         {
             Flush();
-            if (!KeyClassifier.EditsInPlace(vk, ctrl, alt, win, imeOpen)) typing.Pass(field);
+            typing.Pass(field, vk);
             AddOperation(new Operation { Kind = OperationKind.KeyPress, Keys = name, Time = time }, pressed);
         }
         else if (kind == KeyKind.Typing)

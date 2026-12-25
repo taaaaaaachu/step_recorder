@@ -5,7 +5,7 @@ public class TypingTrackerTests
     static FocusedField Field(string id, bool password = false, bool input = true) => new(null!, password, id, input);
 
     static readonly FocusedField Id = Field("ID"), Name = Field("氏名"), Pin = Field("PIN", password: true),
-        Cell = Field("セル", input: false), Option = Field("候補", input: false);
+        Cell = Field("セル", input: false), Button = Field("ボタン", input: false), Option = Field("候補", input: false) with { IsOption = true };
 
     readonly Dictionary<string, string> values = [];
     readonly List<string> log = [];
@@ -15,7 +15,7 @@ public class TypingTrackerTests
 
     void Add(TypedInput? t) { if (t != null) log.Add($"{t.Field.Id}={t.Value}@{t.Pressed}"); }
     void Type(FocusedField? field, FocusedField? now, long at) => Add(tracker.Type(field, now, at));
-    void Key(FocusedField? field) { Add(tracker.Flush()); tracker.Pass(field); }
+    void Key(FocusedField? field, int vk = 0x09) { Add(tracker.Flush()); tracker.Pass(field, vk); }
 
     [Fact]
     public void 続けて打った分は_打ち始めの時刻で1つになる()
@@ -131,17 +131,17 @@ public class TypingTrackerTests
         values["ID"] = "";
         Type(Name, Name, 1); Key(Name);
         Key(Id); // 空の欄を飛ばす
-        Type(Option, Option, 2); Key(Option);
+        Type(Button, Button, 2); Key(Button);
         Assert.Equal(["氏名=山田@1"], log);
 
         values["ID"] = "1000";
         Type(Id, Id, 3); Key(Id);
         values["ID"] = "1,000"; // 離れると書式が変わる
-        Type(Option, Option, 4); Key(Option);
+        Type(Button, Button, 4); Key(Button);
         Type(Id, Id, 5); Add(tracker.Flush());
         tracker.Leave(); // クリックで離れた
         values["ID"] = "";
-        Type(Option, Option, 6); Add(tracker.Flush());
+        Type(Button, Button, 6); Add(tracker.Flush());
         Assert.Equal(["氏名=山田@1", "ID=1000@3", "ID=1,000@5"], log);
     }
 
@@ -150,19 +150,45 @@ public class TypingTrackerTests
     {
         values["氏名"] = "山田";
         Type(Name, Name, 1); Key(Name);
-        Type(Name, Option, 2); Key(Option);
+        Type(Name, Button, 2); Key(Button);
         Assert.Equal(["氏名=山田@1"], log);
     }
 
-    [Fact]
-    public void 候補を選んだまま_全部選んで打ち直しても残る()
+    [Theory]
+    [InlineData('A')] // Ctrl+A
+    [InlineData(0x25)] // Ctrl+Shift+←
+    [InlineData(0x28)] // Alt+↓
+    [InlineData(0x76)] // F7(カタカナに変換)
+    [InlineData(0x0D)] // 候補を選ぶ Enter
+    [InlineData(0)] // 欄の中のクリック
+    public void 候補を選んだまま打ち直しても_最後の値が残る(int vk)
     {
-        Type(Id, Option, 1);
-        values["ID"] = "tok";
-        Add(tracker.Flush()); // Ctrl+A では欄を離れない(KeyClassifier.EditsInPlace)
+        Type(Id, Id, 1);
         Type(Option, Option, 2);
+        values["ID"] = "tok";
+        if (vk != 0) Key(vk == 0x0D ? Option : null, vk);
+        else { Add(tracker.Flush()); tracker.Leave(f => f == Id); }
+        Type(Option, Option, 3);
         values["ID"] = "osaka";
         Key(Option);
-        Assert.Equal(["ID=tok@1", "ID=osaka@2"], log);
+        Assert.Equal(["ID=tok@1", "ID=osaka@3"], log);
+    }
+
+    [Theory]
+    [InlineData(0x09, false)] // Tab
+    [InlineData(0x0D, false)] // 入力欄での Enter
+    [InlineData(0, false)] // ほかの所のクリック
+    [InlineData(0x77, true)] // 候補の出ない欄での F8(登録など)
+    public void 離れたあとで一覧の項目に打っても_前の欄の入力にしない(int vk, bool plain)
+    {
+        Type(Id, Id, 1);
+        if (!plain) Type(Option, Option, 2);
+        values["ID"] = "山田";
+        if (vk != 0) Key(Id, vk);
+        else { Add(tracker.Flush()); tracker.Leave(_ => false); }
+        values["ID"] = ""; // 登録されて空になる
+        Type(Option, Option, 3); Key(Option);
+        Type(Button, Button, 4); Key(Button);
+        Assert.Equal(["ID=山田@1"], log);
     }
 }

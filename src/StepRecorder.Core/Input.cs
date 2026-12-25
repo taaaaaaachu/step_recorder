@@ -35,18 +35,6 @@ public static class KeyClassifier
     }
 
     /// <summary>
-    /// 欄の中を編集するだけで、ほかの欄へは移らないキーか。Ctrl との編集(A/C/V/X/Y/Z)・書式(B/I/U)・Backspace・Delete・
-    /// カーソル移動と範囲選択(矢印・Home・End)と、日本語入力中の F6〜F10(カタカナや英数への変換)。
-    /// </summary>
-    public static bool EditsInPlace(int vk, bool ctrl, bool alt, bool win, bool imeOpen)
-    {
-        if (alt || win) return false;
-        return ctrl
-            ? vk is 'A' or 'C' or 'V' or 'X' or 'Y' or 'Z' or 'B' or 'I' or 'U' or VK_BACK or VK_DELETE or (>= 0x23 and <= 0x28)
-            : imeOpen && vk is >= 0x75 and <= 0x79;
-    }
-
-    /// <summary>
     /// ブラウザー・音量・メディアなどの専用のキー(VK_BROWSER_BACK〜VK_LAUNCH_APP2)。キーボードの専用キーのほか、
     /// 多ボタンマウスの 6 個目以降のボタンも、付属のソフトがこれらのキーに置き換えて送ることが多い。文字は打たないのでキー操作として扱う。
     /// </summary>

@@ -21,8 +21,11 @@ static class Uia
     public static FocusedField? Focused()
     {
         var e = Try(() => AutomationElement.FocusedElement);
-        return e == null ? null : new(e, Try(() => (object)e.Current.IsPassword) is not false, Try(() => string.Join('.', e.GetRuntimeId() ?? [])) ?? "",
-            Try(() => e.Current.ControlType) is not { } type || type == ControlType.Edit || type == ControlType.Document || type == ControlType.ComboBox);
+        if (e == null) return null;
+        var type = Try(() => e.Current.ControlType);
+        return new(e, Try(() => (object)e.Current.IsPassword) is not false, Try(() => string.Join('.', e.GetRuntimeId() ?? [])) ?? "",
+            type == null || type == ControlType.Edit || type == ControlType.Document || type == ControlType.ComboBox,
+            type == ControlType.ListItem || type == ControlType.DataItem || type == ControlType.TreeItem);
     }
 
     /// <summary>部品情報。矩形はスクリーン上の座標。</summary>
@@ -59,9 +62,10 @@ static class Uia
 
 /// <summary>
 /// フォーカスのある欄。Id は RuntimeId(取れなければ空)。IsInput は文字の入力欄か(表のセルなどは false。種類が取れなければ true)。
+/// IsOption は一覧の項目か。候補の一覧が出る欄では、打っている間も候補の項目にフォーカスがあるように見えることがある。
 /// 押した直後に調べると、まだ前の欄にある(Tab の処理が済んでいない)ことがあり、処理するときに調べると、もう次の欄にあることがある。
 /// </summary>
-sealed record FocusedField(AutomationElement Element, bool Password, string Id, bool IsInput)
+sealed record FocusedField(AutomationElement Element, bool Password, string Id, bool IsInput, bool IsOption = false)
 {
     /// <summary>別の欄だと分かっているか。</summary>
     public bool Differs(FocusedField other) => Id != "" && other.Id != "" && Id != other.Id;

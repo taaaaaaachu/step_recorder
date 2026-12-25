@@ -723,12 +723,16 @@ public sealed class EditorSmokeTests : IDisposable
         // フレームレートは録画したとき(15fps)以下から選べ、保存される
         var fps = Find(editor, "FpsBox");
         var expand = (ExpandCollapsePattern)fps.GetCurrentPattern(ExpandCollapsePattern.Pattern);
-        expand.Expand();
-        Wait(300);
-        var items = fps.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)).Cast<AutomationElement>().ToList();
-        Assert.Equal(["5fps", "10fps", "15fps"], items.Select(i => i.Current.Name));
-        ((SelectionItemPattern)items[1].GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
-        expand.Collapse();
+        List<string> items = [];
+        Until(() => // 項目が出そろう前や、ほかのウィンドウに一覧を閉じられたときは、開き直して読む
+        {
+            if (expand.Current.ExpandCollapseState != ExpandCollapseState.Expanded) expand.Expand();
+            Wait(300);
+            items = fps.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)).Cast<AutomationElement>().Select(i => i.Current.Name).ToList();
+            return items.Count >= 3;
+        });
+        Assert.Equal(["5fps", "10fps", "15fps"], items);
+        Choose(editor, "FpsBox", "10fps");
         Wait(300);
         Press("保存");
         Assert.Equal(10, SessionStore.Load(dir).Steps[0].VideoFps);

@@ -12,7 +12,7 @@ sealed class TypingTracker(Func<FocusedField, string?> value)
     FocusedField? typing;
     long started;
     bool unsure; // typing に打ったとは限らない。値が変わっていたときだけ入力とみなす
-    FocusedField? lastField; // 最後に打った入力欄。区切りのキーやクリックで離れたら null
+    FocusedField? suggesting; // 打っている間に候補の一覧が出た入力欄。離れたら null
     (string Id, string Value) known = ("", ""); // 値が分かっている欄と、その値
 
     /// <summary>文字を打った。field は押した直後の欄、now は処理するときの欄。打つ間に別の欄へ移っていれば、前の欄の入力を返す。</summary>
@@ -26,7 +26,11 @@ sealed class TypingTracker(Func<FocusedField, string?> value)
             typing = null;
         }
         if (typing == null) (typing, started) = (Start(field, now), pressed);
-        if (typing is { IsInput: true }) lastField = typing;
+        if (typing is { IsInput: true })
+        {
+            if (suggesting?.Differs(typing) == true) suggesting = null;
+            if (field is { IsOption: true } || now is { IsOption: true }) suggesting = typing;
+        }
         return left;
     }
 
@@ -37,18 +41,22 @@ sealed class TypingTracker(Func<FocusedField, string?> value)
         // 表のセルは編集欄に変わる。値が変わっていなければ、前の欄を離れる処理が済む前に打っている
         if (now is { IsInput: true } && now.Differs(field) && (!field.IsInput || !field.Password && Unchanged(field, value(field)))) return now;
         unsure = field.IsInput && !field.Password && now != null && now.Differs(field); // 次の部品(チェックボックスなど)を押しただけかもしれない
-        if (field.IsInput || lastField == null || value(field) != null) return field;
+        if (!field.IsOption || suggesting == null || value(field) != null) return field;
         unsure = true; // 候補の項目を選んだまま打ち足した
-        return lastField;
+        return suggesting;
     }
 
-    /// <summary>クリックなどで、打っていた欄から離れたかもしれない。</summary>
-    public void Leave() => lastField = null;
-
-    /// <summary>区切りのキーを field で押した。打たずに通り過ぎた欄と見分けるため、値を覚える。</summary>
-    public void Pass(FocusedField? field)
+    /// <summary>ほかの所へ移った。inside が今の欄の中だと答えれば(欄の中のクリックなど)、移っていないとみなす。</summary>
+    public void Leave(Func<FocusedField, bool>? inside = null)
     {
-        Leave();
+        if (suggesting != null && inside?.Invoke(suggesting) != true) suggesting = null;
+    }
+
+    /// <summary>区切りのキー vk を field で押した。打たずに通り過ぎた欄と見分けるため、値を覚える。</summary>
+    public void Pass(FocusedField? field, int vk)
+    {
+        const int VK_TAB = 0x09, VK_RETURN = 0x0D, VK_ESCAPE = 0x1B;
+        if (vk == VK_TAB || vk is VK_RETURN or VK_ESCAPE && field is not { IsOption: true }) Leave(); // 候補の項目での Enter は、候補を選ぶだけで欄に残ることがある
         if (field is { IsInput: true, Id: not "" } && value(field) is { } v) known = (field.Id, v);
     }
 
