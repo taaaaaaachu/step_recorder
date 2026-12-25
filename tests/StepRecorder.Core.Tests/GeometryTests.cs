@@ -108,6 +108,14 @@ public class RestoreInTests
         Assert.Equal(new PixelRect(200, 150, 900, 600), Geometry.RestoreIn(new(200, 150, 900, 600), Primary, Primary));
 
     [Fact]
+    public void 端が少し重なるだけなら内側に寄せる()
+    {
+        Assert.Equal(new PixelRect(1020, 200, 900, 600), Geometry.RestoreIn(new(1915, 200, 900, 600), Primary, Primary));
+        Assert.Equal(new PixelRect(300, 432, 900, 600), Geometry.RestoreIn(new(300, 1000, 900, 600), Primary, Primary));
+        Assert.Equal(new PixelRect(1500, 200, 900, 600), Geometry.RestoreIn(new(1500, 200, 900, 600), Primary, Primary)); // モニターをまたいで置いたもの
+    }
+
+    [Fact]
     public void どのモニターにも重ならなければメインモニターの真ん中() =>
         Assert.Equal(new PixelRect(510, 216, 900, 600), Geometry.RestoreIn(new(4000, 0, 900, 600), null, Primary));
 

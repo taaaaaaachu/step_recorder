@@ -177,12 +177,20 @@ public partial class EditorWindow : Window
     /// <summary>サムネイルを一覧の幅に合わせて大きくする。既定の幅(約 320)で 110。</summary>
     void Steps_SizeChanged(object sender, SizeChangedEventArgs e) => Steps.Resources["ThumbWidth"] = Math.Max(110, e.NewSize.Width * 0.34);
 
+    /// <summary>欄の文章を入れ替える。欄の Ctrl+Z で前のステップの文章に戻らないよう、欄の取り消し履歴も消す。</summary>
+    internal static void SetText(TextBox box, string text)
+    {
+        box.Text = text;
+        box.IsUndoEnabled = false; // 切ると履歴が消える
+        box.IsUndoEnabled = true;
+    }
+
     void ShowStep(Step? s)
     {
         CancelDrag();
         loading = true;
-        ScreenName.Text = s?.ScreenName ?? "";
-        Description.Text = s?.Description ?? "";
+        SetText(ScreenName, s?.ScreenName ?? "");
+        SetText(Description, s?.Description ?? "");
         SpeedBox.SelectedIndex = Array.IndexOf(PlaybackSpeed.Choices, s?.Speed ?? 1);
         FpsBox.ItemsSource = null;
         if (s?.VideoFile is { } video && RecordedFps(video) is { } recorded)

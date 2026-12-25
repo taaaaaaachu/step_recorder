@@ -21,7 +21,7 @@ static class Uia
     public static FocusedField? Focused()
     {
         var e = Try(() => AutomationElement.FocusedElement);
-        return e == null ? null : new(e, Try(() => (object)e.Current.IsPassword) is not false);
+        return e == null ? null : new(e, Try(() => (object)e.Current.IsPassword) is not false, Try(() => string.Join('.', e.GetRuntimeId() ?? [])) ?? "");
     }
 
     /// <summary>部品情報。矩形はスクリーン上の座標。</summary>
@@ -56,4 +56,13 @@ static class Uia
     }
 }
 
-sealed record FocusedField(AutomationElement Element, bool Password);
+/// <summary>フォーカスのある欄。Id は RuntimeId(取れなければ空)。</summary>
+sealed record FocusedField(AutomationElement Element, bool Password, string Id)
+{
+    /// <summary>
+    /// 打った文字を伏せるか。押した直後は前の欄(Tab の処理が済んでいない)、処理するときは次の欄のことがあるので、
+    /// 両方で同じ普通の欄だと分かったときだけ伏せない。
+    /// </summary>
+    public static bool Hides(FocusedField? pressed, FocusedField? now) =>
+        pressed is not { Password: false } || now is not { Password: false } || pressed.Id != now.Id;
+}

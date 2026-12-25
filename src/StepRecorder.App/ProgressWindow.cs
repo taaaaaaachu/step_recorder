@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
@@ -33,6 +34,20 @@ sealed class ProgressWindow : Window
         bar.IsIndeterminate = value == null;
         if (value is { } v) bar.Value = v;
     });
+
+    /// <summary>work が終わるまで、アプリのほかのウィンドウを操作できなくして出す。work の例外はそのまま投げる。</summary>
+    public void ShowWhile(Func<Task> work)
+    {
+        ExceptionDispatchInfo? error = null;
+        ContentRendered += async (_, _) =>
+        {
+            try { await work(); }
+            catch (Exception e) { error = ExceptionDispatchInfo.Capture(e); }
+            Finish();
+        };
+        ShowDialog();
+        error?.Throw();
+    }
 
     public void Finish()
     {

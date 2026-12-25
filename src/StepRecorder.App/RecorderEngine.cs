@@ -402,12 +402,15 @@ sealed class RecorderEngine
                 var time = DateTimeOffset.Now;
                 var pressed = Stopwatch.GetTimestamp(); // 動画上の時刻に直すため
                 // 打った欄は押した直後に調べる。順番を待つと次の欄へ移っていて、パスワードを伏せ損なう
-                var field = ctrl || alt || win ? null : Task.Run(() => Uia.Focused() is { } f && target.OwnsKey(GetForegroundWindow()) ? f : null);
+                var field = ctrl || alt || win ? null : Task.Run(FocusedInTarget);
                 Enqueue(() => OnKey(fg, vk, ctrl, alt, shift, win, time, pressed, packet, field?.GetAwaiter().GetResult()));
             }
         }
         return CallNextHookEx(0, n, w, l);
     }
+
+    /// <summary>対象の中でフォーカスのある欄。対象の外へ移っていれば null。</summary>
+    FocusedField? FocusedInTarget() => Uia.Focused() is { } f && target.OwnsKey(GetForegroundWindow()) ? f : null;
 
     // ---- ワーカースレッド ----
 
@@ -472,7 +475,7 @@ sealed class RecorderEngine
     {
         var recorder = clip?.Recorder ?? full;
         if (recorder == null || KeyLabel.Of(vk, ctrl, alt, shift, win, packet ?? TypedChar(vk, shift, fg)) is not { } label) return;
-        var text = label.IsChar && field is not { Password: false } ? "●" : label.Text; // どの欄か分からなければ、パスワード欄かもしれないので伏せる
+        var text = label.IsChar && FocusedField.Hides(field, FocusedInTarget()) ? "●" : label.Text;
         var keys = clip is var (_, step) ? step.Keys ??= [] : fullVideo!.Keys ??= [];
         keys.Add(new KeyStroke(recorder.TimeAt(pressed), text, label.IsChar));
     }

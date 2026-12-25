@@ -23,13 +23,17 @@ static class Updater
         try
         {
             var info = await Manager.CheckForUpdatesAsync();
+            if (!owner.IsVisible) return; // 待つ間に記録や編集を始めていたら、じゃまをしない
             if (info == null) { Tell($"最新のバージョン({AppVersion.Current})です。"); return; }
             var ok = MessageBox.Show(owner, $"新しいバージョン {info.TargetFullRelease.Version} があります。更新して再起動しますか?",
                 "step_recorder", MessageBoxButton.YesNo, MessageBoxImage.Information);
             if (ok != MessageBoxResult.Yes) return;
-            await Manager.DownloadUpdatesAsync(info);
+            manual = true; // 更新すると答えたあとの失敗は、起動時の確認でも知らせる
+            // 適用するとアプリが終わるので、それまで記録や編集を始めさせない
+            var progress = new ProgressWindow("更新しています", "新しいバージョンをダウンロードしています...", owner);
+            progress.ShowWhile(() => Manager.DownloadUpdatesAsync(info, p => progress.Report("新しいバージョンをダウンロードしています...", p / 100.0)));
             Manager.ApplyUpdatesAndRestart(info);
         }
-        catch (Exception e) { Tell($"更新を確認できませんでした。\n{e.Message}"); }
+        catch (Exception e) { Tell($"更新できませんでした。\n{e.Message}"); }
     }
 }
