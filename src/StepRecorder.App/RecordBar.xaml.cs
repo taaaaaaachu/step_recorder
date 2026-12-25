@@ -425,7 +425,7 @@ public partial class RecordBar : Window
         {
             try
             {
-                await Task.Run(() => SessionStore.Save(result, dir));
+                await Task.Run(() => Export.SaveAll(result, dir, settings.GroupMode)); // 続けて記録では、前の HTML も新しくする
                 break;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)

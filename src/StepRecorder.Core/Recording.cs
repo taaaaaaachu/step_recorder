@@ -101,8 +101,11 @@ public sealed class Recording(Session session)
         step.Description = Describer.Describe(step.Operations);
     }
 
-    /// <summary>同じ欄か。名前も AutomationId も無ければ RuntimeId で見分ける。</summary>
-    static bool SameElement(ElementInfo? a, ElementInfo? b) =>
-        a != null && b != null && a.Name == b.Name && a.AutomationId == b.AutomationId && a.ControlType == b.ControlType
-        && (a.Name != "" || a.AutomationId != "" || a.RuntimeId != "" && a.RuntimeId == b.RuntimeId);
+    /// <summary>同じ欄か。表の各行の欄のように名前が同じこともあるので、RuntimeId があればそれで見分ける。</summary>
+    static bool SameElement(ElementInfo? a, ElementInfo? b)
+    {
+        if (a == null || b == null) return false;
+        if (a.RuntimeId != "" && b.RuntimeId != "") return a.RuntimeId == b.RuntimeId;
+        return a.Name == b.Name && a.AutomationId == b.AutomationId && a.ControlType == b.ControlType && (a.Name != "" || a.AutomationId != "");
+    }
 }

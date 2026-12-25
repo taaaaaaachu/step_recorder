@@ -287,6 +287,76 @@ public sealed class EditorSmokeTests : IDisposable
         Assert.True(Exists(2) && Exists(3));
     }
 
+    /// <summary>メッセージボックスのボタン(「はい(Y)」など)を押す。</summary>
+    void Answer(string button)
+    {
+        AutomationElement? b = null;
+        Assert.True(Until(() => (b = AutomationElement.RootElement.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.ProcessIdProperty, app!.Id), new PropertyCondition(AutomationElement.ClassNameProperty, "Button"),
+            new PropertyCondition(AutomationElement.NameProperty, button)))) != null), $"「{button}」のある知らせが出ない");
+        Wait(500); // 見張り(DialogWatch)が文言を読み終えてから閉じる
+        ((InvokePattern)b!.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        Wait(300);
+    }
+
+    [DesktopFact]
+    public void 欄にいるまま保存して書き続けた分も_閉じるときに保存を確かめる()
+    {
+        var rec = new Recording(new Session { TargetName = "Demo", CreatedAt = DateTimeOffset.Now });
+        WindowCapture.SavePng(Solid(200, 100, Colors.SteelBlue), Path.Combine(dir, rec.NextImageFile));
+        rec.AddStep(CaptureTrigger.Manual, new("画面", "W", "Demo"), rec.NextImageFile, 200, 100, DateTimeOffset.Now);
+        SessionStore.Save(rec.Session, dir);
+        app = Open(AppExe, $"\"{dir}\"");
+        var editor = app.MainWindowHandle;
+        void Type(string text) { ((ValuePattern)Find(editor, "Description").GetCurrentPattern(ValuePattern.Pattern)).SetValue(text); Wait(200); }
+
+        Type("前半");
+        ((InvokePattern)Find(editor, "SaveButton").GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        Assert.True(Until(() => SessionStore.Load(dir).Steps[0].Description == "前半"));
+        Type("前半と後半");
+        expectedDialogs = ["変更を保存しますか"];
+        app.CloseMainWindow();
+        Answer("はい(Y)");
+        Assert.True(Until(() => SessionStore.Load(dir).Steps[0].Description == "前半と後半"), "続きが保存されない");
+    }
+
+    /// <summary>session.json は書けて HTML で失敗したら、session.json の使うファイルを消してはいけない。</summary>
+    [DesktopFact]
+    public void 保存が途中で失敗しても_記録が使う画像は消さない()
+    {
+        var rec = new Recording(new Session { TargetName = "Demo", CreatedAt = DateTimeOffset.Now });
+        for (var i = 0; i < 2; i++)
+        {
+            var file = rec.NextImageFile;
+            WindowCapture.SavePng(Solid(200, 100, Colors.SteelBlue), Path.Combine(dir, file));
+            rec.AddStep(CaptureTrigger.Manual, new("画面", "W", "Demo"), file, 200, 100, DateTimeOffset.Now);
+        }
+        SessionStore.Save(rec.Session, dir);
+        app = Open(AppExe, $"\"{dir}\"");
+        var editor = app.MainWindowHandle;
+        void Press(string name) => ((InvokePattern)Find(editor, new PropertyCondition(AutomationElement.NameProperty, name)).GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+
+        Press("削除");
+        Press("保存");
+        Assert.True(Until(() => SessionStore.Load(dir).Steps.Count == 1));
+        Wait(300);
+        var html = Path.Combine(dir, Export.HtmlFile);
+        File.SetAttributes(html, FileAttributes.ReadOnly);
+        try
+        {
+            Press("元に戻す");
+            expectedDialogs = ["保存できませんでした", "変更を保存しますか"];
+            _ = Task.Run(() => { try { Press("保存"); } catch (Exception) { } }); // 知らせが閉じるまで返らないことがある
+            Answer("OK");
+            app.CloseMainWindow();
+            Answer("いいえ(N)");
+            Wait(500);
+        }
+        finally { File.SetAttributes(html, FileAttributes.Normal); }
+        Assert.All(SessionStore.Load(dir).Steps, s => Assert.True(File.Exists(Path.Combine(dir, s.ImageFile)), $"{s.ImageFile} が無い"));
+        Assert.Equal(2, SessionStore.Load(dir).Steps.Count);
+    }
+
     [DesktopFact]
     public void 全編の動画が無くなっていても_記録を開ける()
     {

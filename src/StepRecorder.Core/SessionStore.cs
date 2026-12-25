@@ -41,10 +41,11 @@ public static class SessionStore
     }
 
     /// <summary>file(session.json に書かれた相対パス)が dir の中を指すか。手を加えた session.json で、外のファイルを読み書き・削除させない。</summary>
-    static bool IsInside(string dir, string file)
+    public static bool IsInside(string dir, string file)
     {
         if (Path.IsPathRooted(file) || file.Contains(':') || file.Contains('\0')) return false;
-        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir)) + Path.DirectorySeparatorChar;
+        var root = Path.GetFullPath(dir);
+        if (!Path.EndsInDirectorySeparator(root)) root += Path.DirectorySeparatorChar; // ドライブ直下は初めから付いている
         return Path.GetFullPath(Path.Combine(root, file)).StartsWith(root, StringComparison.OrdinalIgnoreCase);
     }
 

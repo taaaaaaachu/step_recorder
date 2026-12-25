@@ -17,7 +17,12 @@ static class Uia
 
     public static AutomationElement? FromPoint(int x, int y) => Try(() => AutomationElement.FromPoint(new(x, y)));
 
-    public static AutomationElement? Focused() => Try(() => AutomationElement.FocusedElement);
+    /// <summary>フォーカスのある欄と、パスワード欄か(取れなければ念のため true。伏せる側に倒す)。取れなければ null。</summary>
+    public static FocusedField? Focused()
+    {
+        var e = Try(() => AutomationElement.FocusedElement);
+        return e == null ? null : new(e, Try(() => (object)e.Current.IsPassword) is not false);
+    }
 
     /// <summary>部品情報。矩形はスクリーン上の座標。</summary>
     public static ElementInfo? Info(AutomationElement? e) => e == null ? null : Try(() =>
@@ -25,7 +30,7 @@ static class Uia
         var c = e.Current;
         var b = c.BoundingRectangle;
         PixelRect? rect = b.IsEmpty ? null : new((int)b.X, (int)b.Y, (int)b.Width, (int)b.Height);
-        return new ElementInfo(NameOf(e), c.ControlType.ProgrammaticName.Replace("ControlType.", ""), c.AutomationId, rect) { RuntimeId = string.Join('.', e.GetRuntimeId()) };
+        return new ElementInfo(NameOf(e), c.ControlType.ProgrammaticName.Replace("ControlType.", ""), c.AutomationId, rect) { RuntimeId = string.Join('.', e.GetRuntimeId() ?? []) };
     });
 
     /// <summary>矩形を、origin を左上とする画像内の座標に直す。部品が大きすぎる(ウィンドウ全体に近い)場合は矩形を付けない。</summary>
@@ -34,9 +39,6 @@ static class Uia
         Rect = e.Rect is { } r && (double)r.Width * r.Height < (double)origin.Width * origin.Height * 0.5
             ? r with { X = r.X - origin.Left, Y = r.Y - origin.Top } : null,
     };
-
-    /// <summary>パスワード欄か。取れなければ念のため true(伏せる側に倒す)。</summary>
-    public static bool IsPassword(AutomationElement e) => Try(() => (object)e.Current.IsPassword) is not false;
 
     /// <summary>入力欄の現在値。パスワード欄は伏せ字。値を持たない部品は null。</summary>
     public static string? Value(AutomationElement e) => Try(() =>
@@ -53,3 +55,5 @@ static class Uia
         return e.Current.LabeledBy?.Current.Name ?? "";
     }
 }
+
+sealed record FocusedField(AutomationElement Element, bool Password);

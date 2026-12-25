@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
@@ -44,7 +43,7 @@ sealed class VideoRecorder
     public int Width => width;
     public int Height => height;
 
-    readonly Stopwatch clock = new();
+    readonly VideoClock clock = new();
     readonly ManualResetEventSlim started = new();
     readonly BlockingCollection<(byte[] Nv12, TimeSpan Time)> frames; // 溜める前に NV12 にする(BGRA の 3/8 の大きさ)
     // エンコーダーが使い終えた NV12 のバッファ。毎フレーム数 MB を確保すると GC が頻繁に走るので使い回す
@@ -67,6 +66,9 @@ sealed class VideoRecorder
 
     /// <summary>録画開始からの、一時停止を除いた経過時間(動画上の時刻と同じ)。</summary>
     public TimeSpan CurrentTime => clock.Elapsed;
+
+    /// <summary>stamp(Stopwatch の時刻)の時点の、動画上の時刻。</summary>
+    public TimeSpan TimeAt(long stamp) => clock.At(stamp);
 
     /// <summary>音を録れなかった理由。録れていれば null。</summary>
     public Exception? AudioFailure { get; }

@@ -112,7 +112,7 @@ public partial class EditorWindow : Window
     {
         UpdateTicks();
         var scroller = Descendant<ScrollViewer>(Steps);
-        var (offset, selected) = (scroller?.VerticalOffset ?? 0, Steps.SelectedIndex);
+        var (offset, selected, focused) = (scroller?.VerticalOffset ?? 0, Steps.SelectedIndex, Steps.IsKeyboardFocusWithin);
         var items = session.Steps.Select((s, i) =>
             new StepView(s, Thumb(s), $"{i + 1}. {s.ScreenName}{VideoMark(s)}", s.Description, Export.ScreenOf(s))).ToList();
         Steps.ItemsSource = items;
@@ -126,6 +126,11 @@ public partial class EditorWindow : Window
         Steps.UpdateLayout();
         // 選んだ位置が変わったときだけ、見える所まで動かす(説明を書き終えただけでは動かさない)
         if (Steps.SelectedIndex != selected && Steps.SelectedItem is { } item) Steps.ScrollIntoView(item);
+        if (!focused) return;
+        // 続けてキーで操作できるよう、作り直して外れたフォーカスを戻す
+        Steps.UpdateLayout();
+        if (Steps.ItemContainerGenerator.ContainerFromItem(Steps.SelectedItem) is ListBoxItem row) row.Focus();
+        else Steps.Focus();
     }
 
     static T? Descendant<T>(DependencyObject parent) where T : DependencyObject
@@ -231,15 +236,6 @@ public partial class EditorWindow : Window
         RefreshList(i);
     }
 
-    /// <summary>ステップを消し、続けて Delete を押せるよう、次に選ばれたステップにフォーカスを戻す(一覧を作り直すと外れる)。</summary>
-    void DeleteStepByKey()
-    {
-        DeleteStep_Click(this, new());
-        Steps.UpdateLayout();
-        if (Steps.ItemContainerGenerator.ContainerFromItem(Steps.SelectedItem) is ListBoxItem item) item.Focus();
-        else Steps.Focus();
-    }
-
     // ---- 文字の編集 ----
 
     void ScreenName_TextChanged(object sender, TextChangedEventArgs e)
@@ -258,6 +254,7 @@ public partial class EditorWindow : Window
 
     void TextCheckpoint()
     {
+        dirty = true; // 欄にいるまま保存したあとの続きも、未保存にする
         if (textCheckpointed) return;
         Checkpoint();
         textCheckpointed = true;
@@ -506,7 +503,7 @@ public partial class EditorWindow : Window
         if (e.Key == Key.Y && Keyboard.Modifiers == ModifierKeys.Control) { Redo(); e.Handled = true; return; }
         if (e.Key == Key.Delete)
         {
-            if (Steps.IsKeyboardFocusWithin) DeleteStepByKey(); // 一覧を選んでいればステップ、そうでなければ強調枠
+            if (Steps.IsKeyboardFocusWithin) DeleteStep_Click(this, new()); // 一覧を選んでいればステップ、そうでなければ強調枠
             else DeleteHighlight_Click(this, new());
             e.Handled = true;
         }
@@ -1256,6 +1253,8 @@ public partial class EditorWindow : Window
 
     bool Save()
     {
+        // session.json だけ書けて HTML で失敗することもあるので、どちらの記録が使うファイルも残す
+        savedFiles.UnionWith(FilesOf(session));
         try
         {
             Export.SaveAll(session, dir, (GroupMode)Group.SelectedIndex);
@@ -1286,8 +1285,10 @@ public partial class EditorWindow : Window
 
     void OpenHtml_Click(object sender, RoutedEventArgs e)
     {
-        if ((dirty || !File.Exists(System.IO.Path.Combine(dir, Export.HtmlFile))) && !Save()) return;
-        Process.Start(new ProcessStartInfo(System.IO.Path.Combine(dir, Export.HtmlFile)) { UseShellExecute = true });
+        // 記録中に落ちた記録では、session.json だけが新しい
+        var (html, json) = (System.IO.Path.Combine(dir, Export.HtmlFile), System.IO.Path.Combine(dir, SessionStore.FileName));
+        if ((dirty || !File.Exists(html) || File.GetLastWriteTimeUtc(html) < File.GetLastWriteTimeUtc(json)) && !Save()) return;
+        Process.Start(new ProcessStartInfo(html) { UseShellExecute = true });
     }
 
     /// <summary>「続けて記録」で閉じたか。開いた側が開始画面を続けて記録の状態で出す。</summary>

@@ -82,6 +82,14 @@ public class SessionTests
     }
 
     [Fact]
+    public void ドライブ直下の記録も開ける()
+    {
+        var root = Path.GetPathRoot(Path.GetTempPath())!;
+        Assert.True(SessionStore.IsInside(root, "images/0001.png"));
+        Assert.True(SessionStore.IsInside(Path.GetTempPath(), "images/0001.png")); // 末尾に区切りのあるフォルダ
+    }
+
+    [Fact]
     public void 名前の無い別々の欄への入力は_1つにまとめない()
     {
         var rec = new Recording(new Session());
@@ -92,7 +100,10 @@ public class SessionTests
         Type("1.2", "c");
         Type("", "d"); // 識別子が取れなければ、同じ欄とは言えない
         Type("", "e");
-        Assert.Equal(["ab", "c", "d", "e"], rec.Session.Steps[0].Operations.Select(o => o.Text));
+        // 表の各行のように、名前が同じでも別の欄
+        rec.AddOperation(new() { Kind = OperationKind.TextInput, Text = "10", Element = new("数量", "Edit", "", null) { RuntimeId = "2.1" } });
+        rec.AddOperation(new() { Kind = OperationKind.TextInput, Text = "20", Element = new("数量", "Edit", "", null) { RuntimeId = "2.2" } });
+        Assert.Equal(["ab", "c", "d", "e", "10", "20"], rec.Session.Steps[0].Operations.Select(o => o.Text));
         Assert.DoesNotContain("untimeId", JsonSerializer.Serialize(rec.Session, SessionStore.Options));
     }
 

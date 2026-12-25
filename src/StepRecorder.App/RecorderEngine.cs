@@ -38,7 +38,6 @@ sealed class RecorderEngine
     bool unsaved; // session.json にまだ書いていないステップか操作がある
     AutomationElement? typing;
     long typingPressed; // typing の欄で打ち始めたときの Stopwatch の時刻
-    (AutomationElement? Element, bool Password) passwordField; // 1 打鍵ごとに UI Automation に問い合わせないよう、欄ごとに覚える
     nint lastTargetRoot;
     readonly Timer flushTimer;
     (MouseStroke Stroke, VideoRecorder Recorder)? held; // ボタンを押している間の、押したときの操作と、それを残した動画
@@ -401,8 +400,10 @@ sealed class RecorderEngine
             {
                 bool ctrl = KeyDown(VK_CONTROL), alt = KeyDown(VK_MENU), shift = KeyDown(VK_SHIFT), win = KeyDown(VK_LWIN) || KeyDown(VK_RWIN);
                 var time = DateTimeOffset.Now;
-                var pressed = Stopwatch.GetTimestamp(); // 動画上の時刻は、ワーカーで処理するまでの遅れを引いて求める
-                Enqueue(() => OnKey(fg, vk, ctrl, alt, shift, win, time, pressed, packet));
+                var pressed = Stopwatch.GetTimestamp(); // 動画上の時刻に直すため
+                // 打った欄は押した直後に調べる。順番を待つと次の欄へ移っていて、パスワードを伏せ損なう
+                var field = ctrl || alt || win ? null : Task.Run(() => Uia.Focused() is { } f && target.OwnsKey(GetForegroundWindow()) ? f : null);
+                Enqueue(() => OnKey(fg, vk, ctrl, alt, shift, win, time, pressed, packet, field?.GetAwaiter().GetResult()));
             }
         }
         return CallNextHookEx(0, n, w, l);
@@ -445,7 +446,7 @@ sealed class RecorderEngine
         lastClick = ev;
     }
 
-    void OnKey(nint fg, int vk, bool ctrl, bool alt, bool shift, bool win, DateTimeOffset time, long pressed, char? packet)
+    void OnKey(nint fg, int vk, bool ctrl, bool alt, bool shift, bool win, DateTimeOffset time, long pressed, char? packet, FocusedField? field)
     {
         var mods = (ctrl ? HotkeyModifiers.Ctrl : 0) | (alt ? HotkeyModifiers.Alt : 0) | (shift ? HotkeyModifiers.Shift : 0) | (win ? HotkeyModifiers.Win : 0);
         if (ownHotkeys.Contains((mods, vk))) return;
@@ -457,34 +458,23 @@ sealed class RecorderEngine
         }
         else if (kind == KeyKind.Typing)
         {
-            if (typing == null)
-            {
-                if (!target.OwnsKey(GetForegroundWindow())) return; // 処理するまでに対象の外へ移っていたら、そこの欄は読まない
-                typing = Uia.Focused();
-                typingPressed = pressed;
-            }
+            if (typing == null) (typing, typingPressed) = (field?.Element, pressed);
             flushTimer.Change(1500, Timeout.Infinite); // 入力が止まったら確定させる
         }
-        RecordKey(fg, vk, ctrl, alt, shift, win, pressed, packet);
+        RecordKey(fg, vk, ctrl, alt, shift, win, pressed, packet, field);
     }
 
     /// <summary>
     /// 録画している間に押したキーを、動画に重ねるために動画上の時刻と一緒に残す(録画ボタンの動画はそのステップに、全編は記録に)。
     /// パスワード欄で打った文字は伏せる。
     /// </summary>
-    void RecordKey(nint fg, int vk, bool ctrl, bool alt, bool shift, bool win, long pressed, char? packet)
+    void RecordKey(nint fg, int vk, bool ctrl, bool alt, bool shift, bool win, long pressed, char? packet, FocusedField? field)
     {
         var recorder = clip?.Recorder ?? full;
         if (recorder == null || KeyLabel.Of(vk, ctrl, alt, shift, win, packet ?? TypedChar(vk, shift, fg)) is not { } label) return;
-        var text = label.Text;
-        if (label.IsChar)
-        {
-            if (typing is { } field && !ReferenceEquals(passwordField.Element, field)) passwordField = (field, Uia.IsPassword(field));
-            if (typing == null || passwordField.Password) text = "●"; // どの欄か分からなければ、パスワード欄かもしれないので伏せる
-        }
-        var at = recorder.CurrentTime - Stopwatch.GetElapsedTime(pressed);
+        var text = label.IsChar && field is not { Password: false } ? "●" : label.Text; // どの欄か分からなければ、パスワード欄かもしれないので伏せる
         var keys = clip is var (_, step) ? step.Keys ??= [] : fullVideo!.Keys ??= [];
-        keys.Add(new KeyStroke(at < TimeSpan.Zero ? TimeSpan.Zero : at, text, label.IsChar));
+        keys.Add(new KeyStroke(recorder.TimeAt(pressed), text, label.IsChar));
     }
 
     /// <summary>
@@ -495,9 +485,8 @@ sealed class RecorderEngine
     {
         var recorder = clip?.Recorder ?? full;
         if (recorder?.ToVideo(point) is not { } p) return null;
-        var at = recorder.CurrentTime - Stopwatch.GetElapsedTime(pressed);
         var list = clip is var (_, step) ? step.Mouse ??= [] : fullVideo!.Mouse ??= [];
-        var stroke = new MouseStroke(at < TimeSpan.Zero ? TimeSpan.Zero : at, p.X, p.Y, action);
+        var stroke = new MouseStroke(recorder.TimeAt(pressed), p.X, p.Y, action);
         list.Add(stroke);
         return (stroke, recorder);
     }
@@ -509,7 +498,7 @@ sealed class RecorderEngine
         if (up) held = null;
         if (recorder != (clip?.Recorder ?? full) || recorder.ToVideo(point) is not { } p) return; // 押したときの動画をもう録っていない
         if (stroke.Drag == null && (up || Math.Abs(p.X - stroke.X) <= DragThreshold && Math.Abs(p.Y - stroke.Y) <= DragThreshold)) return;
-        (stroke.Drag ??= []).Add(new MousePoint(recorder.CurrentTime - Stopwatch.GetElapsedTime(at), p.X, p.Y));
+        (stroke.Drag ??= []).Add(new MousePoint(recorder.TimeAt(at), p.X, p.Y));
     }
 
     /// <summary>入力中の欄の値を読み、入力操作として記録する。同じ欄への続きの入力は Recording が1つにまとめる。</summary>
@@ -522,14 +511,10 @@ sealed class RecorderEngine
             AddOperation(new Operation { Kind = OperationKind.TextInput, Time = DateTimeOffset.Now, Element = Uia.Info(e) is { } info ? info with { Rect = null } : null, Text = v }, typingPressed);
     }
 
-    /// <summary>直近のステップに操作を足す。録画ボタンの動画の間なら、押した時刻(pressed)の動画上の時刻も持たせる(処理するまでの遅れを引く)。</summary>
+    /// <summary>直近のステップに操作を足す。録画ボタンの動画の間なら、押した時刻(pressed)の動画上の時刻も持たせる。</summary>
     void AddOperation(Operation op, long pressed)
     {
-        if (clip is var (recorder, _))
-        {
-            var at = recorder.CurrentTime - Stopwatch.GetElapsedTime(pressed);
-            op.VideoTime = at < TimeSpan.Zero ? TimeSpan.Zero : at;
-        }
+        if (clip is var (recorder, _)) op.VideoTime = recorder.TimeAt(pressed);
         unsaved |= rec.AddOperation(op);
     }
 
@@ -542,11 +527,7 @@ sealed class RecorderEngine
         var step = rec.AddStep(trigger, taken.Window, file,
             shot.Image.PixelWidth, shot.Image.PixelHeight, taken.Time, op);
         step.Crop = shot.Crop; // 画像はアプリ全体。ダイアログなどを操作したときは、そのウィンドウだけが見えるようにトリミングしておく
-        if (full != null) // 録画モードなら、編集画面のタイムラインに目盛りを付ける
-        {
-            var at = full.CurrentTime - Stopwatch.GetElapsedTime(taken.At); // 処理するまでの遅れを引く
-            (step.VideoTime, step.TimelineVideo) = (at < TimeSpan.Zero ? TimeSpan.Zero : at, fullVideo!.File);
-        }
+        if (full != null) (step.VideoTime, step.TimelineVideo) = (full.TimeAt(taken.At), fullVideo!.File); // 録画モードなら、編集画面のタイムラインに目盛りを付ける
         unsaved = true;
         StepCountChanged?.Invoke(rec.Session.Steps.Count);
         return step;
