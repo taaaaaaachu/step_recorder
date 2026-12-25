@@ -34,7 +34,18 @@ public static class SessionStore
         var s = JsonSerializer.Deserialize<Session>(File.ReadAllText(Path.Combine(dir, FileName)), Options)
             ?? throw new InvalidDataException($"{FileName} が空です");
         s.Upgrade();
+        var files = s.Steps.SelectMany(st => new[] { st.ImageFile, st.VideoFile }).Concat(s.Videos.Select(v => v.File));
+        if (files.FirstOrDefault(f => !string.IsNullOrEmpty(f) && !IsInside(dir, f)) is { } outside)
+            throw new InvalidDataException($"記録フォルダの外のファイルを指しています: {outside}");
         return s;
+    }
+
+    /// <summary>file(session.json に書かれた相対パス)が dir の中を指すか。手を加えた session.json で、外のファイルを読み書き・削除させない。</summary>
+    static bool IsInside(string dir, string file)
+    {
+        if (Path.IsPathRooted(file) || file.Contains(':') || file.Contains('\0')) return false;
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir)) + Path.DirectorySeparatorChar;
+        return Path.GetFullPath(Path.Combine(root, file)).StartsWith(root, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>セッションの深い写し。</summary>

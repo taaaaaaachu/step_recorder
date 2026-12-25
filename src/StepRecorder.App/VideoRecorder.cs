@@ -62,6 +62,9 @@ sealed class VideoRecorder
     /// <summary>録画が途中で続けられなくなったら、その理由で完了する(うまくいっている間は完了しない)。</summary>
     public Task<Exception> Failure => failure.Task;
 
+    /// <summary>再生できる mp4 を書き終えたか。取り込みに途中で失敗しても、そこまでの動画は残る。Stop のあとに見る。</summary>
+    public bool HasVideo => encoding.IsCompletedSuccessfully;
+
     /// <summary>録画開始からの、一時停止を除いた経過時間(動画上の時刻と同じ)。</summary>
     public TimeSpan CurrentTime => clock.Elapsed;
 
@@ -95,6 +98,7 @@ sealed class VideoRecorder
     /// </summary>
     public static VideoRecorder Start(nint main, string path, bool cursor, Func<bool>? paused = null, AppProcesses? app = null, int fps = FrameRate.Default)
     {
+        if (IsIconic(main)) throw new InvalidOperationException("ウィンドウが最小化されているので録画できない"); // 最小化したときの小さな範囲で大きさが決まってしまう
         app ??= new AppProcesses(ProcessId(main));
         var (current, className, origin) = (main, ClassName(main), FrameBounds(main));
         // Items を先に呼ぶ(そこで追う相手を決める)
@@ -108,7 +112,7 @@ sealed class VideoRecorder
             if (IsWindow(current)) origin = FrameBounds(current); // 閉じられて代わりも無ければ、最後の位置のまま
             return origin;
         }
-        return new(new(Origin, Items, CreateWindowItem, true), path, cursor, paused ?? (() => false), app.Pid, fps);
+        return new(new(Origin, Items, CreateWindowItem, true), path, cursor, paused ?? (() => false), ProcessId(main), fps);
     }
 
     /// <summary>モニターに見えているものを丸ごと path に録画し始める。paused は Start と同じ。</summary>

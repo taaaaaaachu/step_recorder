@@ -93,8 +93,10 @@ public sealed class WindowCaptureTests : IDisposable
             engine.Start();
             engine.CaptureManual();
             Wait(500);
-            var r = Native.FrameBounds(dialog);
-            engine.Press(dialog, new(DateTimeOffset.Now, new(r.Left + r.Width / 2, r.Bottom - 8), MouseButton.Left), MouseAction.Left, Stopwatch.GetTimestamp());
+            ColorWindow.Raise(dialog); // ほかのウィンドウの部品を取らないように
+            var r = Find(dialog, new AndCondition(new PropertyCondition(AutomationElement.NameProperty, "閉じる"),
+                new NotCondition(new PropertyCondition(AutomationElement.AutomationIdProperty, "Close")))).Current.BoundingRectangle; // タイトルバーの × も「閉じる」
+            engine.Press(dialog, new(DateTimeOffset.Now, new((int)(r.X + r.Width / 2), (int)(r.Y + r.Height / 2)), MouseButton.Left), MouseAction.Left, Stopwatch.GetTimestamp());
             Wait(700);
             ShowWindow(dialog, 0);
             Wait(200);
@@ -105,6 +107,7 @@ public sealed class WindowCaptureTests : IDisposable
             Assert.Equal(2, session.Steps.Count);
             Assert.Equal("確認", session.Steps[1].Window.Title);
             Assert.NotNull(session.Steps[1].Crop); // ダイアログの範囲
+            Assert.Equal("『閉じる』ボタンをクリック", session.Steps[1].Description); // 閉じたあとの下にある部品ではない
         }
         finally { Directory.Delete(dir, true); }
     }
@@ -114,8 +117,8 @@ public sealed class WindowCaptureTests : IDisposable
     {
         sample = Open(SampleExe);
         var main = sample.MainWindowHandle;
-        var ok = (InvokePattern)Find(main, "okButton").GetCurrentPattern(InvokePattern.Pattern);
-        _ = Task.Run(() => { try { ok.Invoke(); } catch (Exception) { } }); // ダイアログが閉じるまで返らないことがある
+        // UI Automation の Invoke はダイアログが閉じるまで返らず、その間はほかの問い合わせも詰まるので、メッセージで押す
+        PostMessage(Find(main, "okButton").Current.NativeWindowHandle, 0x00F5 /*BM_CLICK*/, 0, 0);
         var app = new AppProcesses((uint)sample.Id);
         nint dialog = 0;
         Assert.True(Until(() => (dialog = WindowCapture.AppWindows(main, app).Select(w => w.Hwnd).FirstOrDefault(h => Native.Text(h) == "確認")) != 0), "ダイアログが開かない");
@@ -138,4 +141,5 @@ public sealed class WindowCaptureTests : IDisposable
     }
 
     [DllImport("user32.dll")] static extern bool ShowWindow(nint window, int show);
+    [DllImport("user32.dll")] static extern bool PostMessage(nint window, uint msg, nint w, nint l);
 }

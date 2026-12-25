@@ -14,6 +14,9 @@ abstract class CaptureTarget
     /// <summary>今も記録できるか(見えているウィンドウがある・外されていない)。</summary>
     public abstract bool IsAvailable { get; }
 
+    /// <summary>最小化されているか。録画は始めたときの大きさで固定するので、最小化したままでは始められない。</summary>
+    public virtual bool IsMinimized => false;
+
     /// <summary>画面に見えているものを撮るか。撮るなら、自分のバーなどが写らないようにする必要がある。</summary>
     public virtual bool CapturesScreen => false;
 
@@ -61,6 +64,8 @@ sealed class AppTarget(Process process) : CaptureTarget
     public override bool IsAvailable => InitialWindow != 0;
 
     public override nint InitialWindow => app.MainWindow(prefer: listed);
+
+    public override bool IsMinimized => IsIconic(InitialWindow);
 
     public override EvidenceInfo CollectEvidence()
     {

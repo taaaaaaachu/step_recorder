@@ -21,7 +21,12 @@ public enum MouseButton { Left, Right, Middle }
 public sealed record WindowInfo(string Title, string ClassName, string ProcessName);
 
 /// <summary>UI Automation で取れた部品の情報。Rect は画像内の座標。</summary>
-public sealed record ElementInfo(string Name, string ControlType, string AutomationId, PixelRect? Rect);
+public sealed record ElementInfo(string Name, string ControlType, string AutomationId, PixelRect? Rect)
+{
+    /// <summary>記録している間だけ使う、部品の識別子。取れなければ空。</summary>
+    [JsonIgnore]
+    public string RuntimeId { get; init; } = "";
+}
 
 public sealed class Operation
 {

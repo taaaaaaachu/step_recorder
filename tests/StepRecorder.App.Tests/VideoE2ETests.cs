@@ -121,6 +121,7 @@ public sealed class VideoE2ETests : IDisposable
         var stop = Task.Run(() => Record.Exception(() => rec.Stop()));
         Assert.True(stop.Wait(5000), "停止が終わらない");
         Assert.NotNull(stop.Result);
+        Assert.False(rec.HasVideo);
     }
 
     /// <summary>録画のスレッドが死んだまま録り続けると、音だけが溜まり、止めるときに終わらなくなる。</summary>
@@ -142,6 +143,7 @@ public sealed class VideoE2ETests : IDisposable
         var stop = Task.Run(() => Record.Exception(() => rec.Stop()));
         Assert.True(stop.Wait(5000), "停止が終わらない");
         Assert.Equal("わざと", stop.Result?.InnerException?.Message);
+        Assert.True(rec.HasVideo); // そこまでの動画は記録に使える
         Assert.InRange(VideoInfo(path).Duration.TotalSeconds, 0.7, 2.0); // 失敗したあとの 2 秒は入らない
     }
 

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Input;
@@ -45,6 +46,9 @@ public partial class RecordBar : Window
     /// <summary>停止後のセッション。</summary>
     public Session? Result { get; private set; }
 
+    /// <summary>Result を保存できていないか。</summary>
+    internal bool Unsaved { get; private set; }
+
     /// <summary>停止の進み具合。編集画面を開き終えたら呼び出し側が Finish する。</summary>
     internal ProgressWindow? Progress { get; private set; }
 
@@ -57,7 +61,7 @@ public partial class RecordBar : Window
         (settings.DefaultMode == RecordMode.Manual ? ModeManual : ModeClick).IsChecked = true;
         engine.StepCountChanged += n => Dispatcher.BeginInvoke(() => Count.Text = $"{n} 枚");
         engine.ClipChanged += recording => Dispatcher.BeginInvoke(() => OnClipChanged(recording));
-        engine.VideoFailed += () => Dispatcher.BeginInvoke(OnVideoFailed);
+        engine.VideoFailed += message => Dispatcher.BeginInvoke(() => OnVideoFailed(message));
         clipTimer.Tick += (_, _) => ShowClipTime();
         if (settings.DefaultMode == RecordMode.Video)
         {
@@ -367,11 +371,11 @@ public partial class RecordBar : Window
         ShowTabState();
     }
 
-    /// <summary>録画が途中で止まったことを、バーを出したままにして知らせる。前面を奪わず、録っている画面の邪魔もしない。</summary>
-    void OnVideoFailed()
+    /// <summary>録画を始められない・途中で止まったことを、バーを出したままにして知らせる。前面を奪わず、録っている画面の邪魔もしない。</summary>
+    void OnVideoFailed(string message)
     {
         if (stopped) return;
-        ShowLabel("⚠ 録画が途中で止まりました");
+        ShowLabel($"⚠ {message}");
         PinButton.IsChecked = true; // 引っ込んでいると気づけない。ピンを外せば引っ込む
         BarTab_Click(this, new());
     }
@@ -415,9 +419,23 @@ public partial class RecordBar : Window
         {
             var session = engine.Stop(text => Progress.Report(text));
             Progress.Report("記録を保存しています");
-            if (session.HasContent) SessionStore.Save(session, dir); // 編集前の状態も残しておく
             return session;
         });
+        while (result.HasContent) // 編集前の状態も残しておく
+        {
+            try
+            {
+                await Task.Run(() => SessionStore.Save(result, dir));
+                break;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // 「いいえ」なら編集画面で開く。未保存なので、閉じるときに保存を確かめる
+                Unsaved = MessageBox.Show(Progress, $"記録を保存できませんでした: {ex.Message}\n\n保存先の空きや接続を確かめて、もう一度保存しますか?",
+                    "step_recorder", MessageBoxButton.YesNo, MessageBoxImage.Error) == MessageBoxResult.No;
+                if (Unsaved) break;
+            }
+        }
         Progress.Report("編集画面を開いています");
         await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle); // 編集画面を作る間は描けないので、先に文言を描かせる
         Result = result;

@@ -19,16 +19,21 @@ static class Uia
 
     public static AutomationElement? Focused() => Try(() => AutomationElement.FocusedElement);
 
-    /// <summary>部品情報。矩形は origin を左上とする画像内の座標。部品が大きすぎる(ウィンドウ全体に近い)場合は矩形を付けない。</summary>
-    public static ElementInfo? Info(AutomationElement? e, RECT origin) => e == null ? null : Try(() =>
+    /// <summary>部品情報。矩形はスクリーン上の座標。</summary>
+    public static ElementInfo? Info(AutomationElement? e) => e == null ? null : Try(() =>
     {
         var c = e.Current;
         var b = c.BoundingRectangle;
-        PixelRect? rect = null;
-        if (!b.IsEmpty && b.Width * b.Height < origin.Width * origin.Height * 0.5)
-            rect = new((int)b.X - origin.Left, (int)b.Y - origin.Top, (int)b.Width, (int)b.Height);
-        return new ElementInfo(NameOf(e), c.ControlType.ProgrammaticName.Replace("ControlType.", ""), c.AutomationId, rect);
+        PixelRect? rect = b.IsEmpty ? null : new((int)b.X, (int)b.Y, (int)b.Width, (int)b.Height);
+        return new ElementInfo(NameOf(e), c.ControlType.ProgrammaticName.Replace("ControlType.", ""), c.AutomationId, rect) { RuntimeId = string.Join('.', e.GetRuntimeId()) };
     });
+
+    /// <summary>矩形を、origin を左上とする画像内の座標に直す。部品が大きすぎる(ウィンドウ全体に近い)場合は矩形を付けない。</summary>
+    public static ElementInfo InImage(ElementInfo e, RECT origin) => e with
+    {
+        Rect = e.Rect is { } r && (double)r.Width * r.Height < (double)origin.Width * origin.Height * 0.5
+            ? r with { X = r.X - origin.Left, Y = r.Y - origin.Top } : null,
+    };
 
     /// <summary>パスワード欄か。取れなければ念のため true(伏せる側に倒す)。</summary>
     public static bool IsPassword(AutomationElement e) => Try(() => (object)e.Current.IsPassword) is not false;

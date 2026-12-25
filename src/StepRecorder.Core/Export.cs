@@ -397,6 +397,9 @@ public static class Export
         File.WriteAllText(Path.Combine(dir, HtmlFile), ToHtml(s, mode));
     }
 
+    /// <summary>dir が記録フォルダか。書き出し先にすると、その記録の元画像を上書きしてしまう。</summary>
+    public static bool IsRecording(string dir) => File.Exists(Path.Combine(dir, SessionStore.FileName));
+
     /// <summary>
     /// 配布用に、outDir へ index.html と、使っている画像・動画だけを書き出す。
     /// session.json と全編の動画は含めない(あとから編集はできない)。
