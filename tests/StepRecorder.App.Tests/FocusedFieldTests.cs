@@ -16,23 +16,12 @@ public class FocusedFieldTests
     }
 
     [Fact]
-    public void 表のセルは打つと編集欄に変わるので_欄が変わっても伏せない()
+    public void セルが編集欄に変わったり_候補の項目に移ったりしただけなら伏せない()
     {
         Assert.False(FocusedField.Hides(Field("1", input: false), Field("2")));
+        Assert.False(FocusedField.Hides(Field("1"), Field("2", input: false)));
         Assert.True(FocusedField.Hides(Field("1", input: false), Field("2", password: true)));
-    }
-
-    [Fact]
-    public void 打ち始めた欄は_押した直後の欄に入っていなければ次の欄()
-    {
-        FocusedField a = Field("1"), b = Field("2"), cell = Field("3", input: false), password = Field("4", password: true);
-        Assert.Same(a, FocusedField.Started(a, b, () => false)); // 打ってすぐ次の欄へ移った
-        Assert.Same(b, FocusedField.Started(a, b, () => true)); // Tab の処理が済む前に打った
-        Assert.Same(b, FocusedField.Started(cell, b, () => false));
-        Assert.Same(a, FocusedField.Started(a, cell, () => true)); // 入力欄でない所へは移さない
-        Assert.Same(password, FocusedField.Started(password, b, () => true)); // 値は伏せ字で、変わったか分からない
-        Assert.Same(a, FocusedField.Started(a, null, () => true));
-        Assert.Null(FocusedField.Started(null, b, () => true));
+        Assert.True(FocusedField.Hides(Field("1", password: true), Field("2", input: false)));
     }
 
     [Fact]

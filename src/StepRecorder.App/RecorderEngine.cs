@@ -36,9 +36,7 @@ sealed class RecorderEngine
     ClickEvent? lastClick;
     Step? lastClickStep;
     bool unsaved; // session.json にまだ書いていないステップか操作がある
-    FocusedField? typing;
-    (string Id, string Value) lastInput = ("", ""); // 最後に記録した入力の欄と値
-    long typingPressed; // typing の欄で打ち始めたときの Stopwatch の時刻
+    readonly TypingTracker typing = new(f => Uia.Value(f.Element));
     nint lastTargetRoot;
     readonly Timer flushTimer;
     (MouseStroke Stroke, VideoRecorder Recorder)? held; // ボタンを押している間の、押したときの操作と、それを残した動画
@@ -65,7 +63,7 @@ sealed class RecorderEngine
         set
         {
             paused = value;
-            if (value) Enqueue(() => Flush()); // 止める前に打った分までで確定する(停止中に打った分を読まない)
+            if (value) Enqueue(Flush); // 止める前に打った分までで確定する(停止中に打った分を読まない)
         }
     }
 
@@ -93,7 +91,7 @@ sealed class RecorderEngine
         rec = new Recording(existing ?? new Session { CreatedAt = DateTimeOffset.Now, TargetName = target.Name, Evidence = target.CollectEvidence() });
         mouseProc = MouseProc;
         keyProc = KeyProc;
-        flushTimer = new Timer(_ => Enqueue(() => Flush()));
+        flushTimer = new Timer(_ => Enqueue(Flush));
         worker = new Thread(Work) { IsBackground = true, Name = "recorder-worker" };
         worker.SetApartmentState(ApartmentState.STA); // WPF の画像処理用
         shooter = new Thread(() => { foreach (var shot in shots.GetConsumingEnumerable()) shot.RunSynchronously(); }) { IsBackground = true, Name = "recorder-shooter" };
@@ -459,17 +457,13 @@ sealed class RecorderEngine
         if (kind == KeyKind.Shortcut)
         {
             Flush();
+            typing.Pass(field);
             AddOperation(new Operation { Kind = OperationKind.KeyPress, Keys = name, Time = time }, pressed);
         }
         else if (kind == KeyKind.Typing)
         {
             now = FocusedInTarget();
-            if (typing != null && field != null && field.Differs(typing)) // 区切りのキー無しで別の欄へ移った
-            {
-                if (typing.IsInput) Flush(moved: true);
-                typing = null;
-            }
-            if (typing == null) (typing, typingPressed) = (FocusedField.Started(field, now, () => Uia.Value(field!.Element) is { } v && lastInput == (field.Id, v)), pressed);
+            AddInput(typing.Type(field, now, pressed));
             flushTimer.Change(1500, Timeout.Infinite); // 入力が止まったら確定させる
         }
         RecordKey(fg, vk, ctrl, alt, shift, win, pressed, packet, FocusedField.Hides(field, now));
@@ -512,18 +506,14 @@ sealed class RecorderEngine
         (stroke.Drag ??= []).Add(new MousePoint(recorder.TimeAt(at), p.X, p.Y));
     }
 
-    /// <summary>
-    /// 入力中の欄の値を読み、入力操作として記録する。同じ欄への続きの入力は Recording が1つにまとめる。
-    /// moved は、打つ間に別の欄へ移ったとき。前に記録した値のままなら、その欄には打っていないので記録しない。
-    /// </summary>
-    void Flush(bool moved = false)
+    /// <summary>入力中の欄の値を読み、入力操作として記録する。同じ欄への続きの入力は Recording が1つにまとめる。</summary>
+    void Flush() => AddInput(typing.Flush());
+
+    void AddInput(TypedInput? input)
     {
-        if (typing is not { Element: var e } field) return;
-        typing = null;
-        var v = Uia.Value(e);
-        if (v == null || moved && lastInput == (field.Id, v)) return;
-        lastInput = (field.Id, v);
-        AddOperation(new Operation { Kind = OperationKind.TextInput, Time = DateTimeOffset.Now, Element = Uia.Info(e) is { } info ? info with { Rect = null } : null, Text = v }, typingPressed);
+        if (input is not var (field, value, pressed)) return;
+        var element = Uia.Info(field.Element) is { } info ? info with { Rect = null } : null;
+        AddOperation(new Operation { Kind = OperationKind.TextInput, Time = DateTimeOffset.Now, Element = element, Text = value }, pressed);
     }
 
     /// <summary>直近のステップに操作を足す。録画ボタンの動画の間なら、押した時刻(pressed)の動画上の時刻も持たせる。</summary>

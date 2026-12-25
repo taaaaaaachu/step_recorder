@@ -66,14 +66,7 @@ sealed record FocusedField(AutomationElement Element, bool Password, string Id, 
     /// <summary>別の欄だと分かっているか。</summary>
     public bool Differs(FocusedField other) => Id != "" && other.Id != "" && Id != other.Id;
 
-    /// <summary>打った文字を伏せるか。パスワード欄でないと分かったときだけ伏せない。セルは打つと編集欄に変わるので、欄が変わっていてもよい。</summary>
+    /// <summary>打った文字を伏せるか。パスワード欄でないと分かったときだけ伏せない。セルは編集欄に変わり、候補の一覧が出る欄は候補の項目に移るので、入力欄から別の入力欄へ移ったときだけ伏せる。</summary>
     public static bool Hides(FocusedField? pressed, FocusedField? now) =>
-        pressed is not { Password: false } || now is not { Password: false } || pressed.IsInput && pressed.Id != now.Id;
-
-    /// <summary>打ち始めた欄。押した直後の欄に入っていなければ(セルか、pressedUnchanged = 前に記録した値のまま)、処理するときの入力欄。</summary>
-    public static FocusedField? Started(FocusedField? pressed, FocusedField? now, Func<bool> pressedUnchanged)
-    {
-        if (pressed == null || now is not { IsInput: true } || !now.Differs(pressed)) return pressed;
-        return !pressed.IsInput || !pressed.Password && pressedUnchanged() ? now : pressed;
-    }
+        pressed is not { Password: false } || now is not { Password: false } || pressed.IsInput && now.IsInput && pressed.Id != now.Id;
 }
