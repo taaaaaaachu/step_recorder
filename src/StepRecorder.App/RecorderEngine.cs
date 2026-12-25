@@ -74,8 +74,11 @@ sealed class RecorderEngine
     /// <summary>動画のステップを録り始めた(true)・録り終えた(false)。ワーカースレッドから呼ばれる。</summary>
     public event Action<bool>? ClipChanged;
 
-    /// <summary>録画を始められなかったか、途中で続けられなくなった。渡すのは知らせる文言。ワーカースレッドから呼ばれる。</summary>
-    public event Action<string>? VideoFailed;
+    /// <summary>録画を続けられないか、撮ったものを保存できなかった。渡すのは知らせる文言。ワーカースレッドから呼ばれる。</summary>
+    public event Action<string>? Failed;
+
+    /// <summary>保存できずに失ったステップの数。Stop のあとに見る。</summary>
+    public int LostSteps { get; private set; }
 
     /// <summary>existing を渡すと、その記録の続きとして末尾に足す(続けて記録)。番号は既存の続きになるのでファイル名はぶつからない。</summary>
     public RecorderEngine(CaptureTarget target, string dir, Settings settings, Session? existing = null)
@@ -191,16 +194,26 @@ sealed class RecorderEngine
         try
         {
             Finish(recorder);
-            // ポスター(再生前に見せる画像)は動画の最初のフレーム
-            BitmapSource poster = null!;
-            SlowWait.Run("動画の最初のフレームの取り出し", () => poster = VideoClips.Frame(Path.Combine(dir, step.VideoFile!), TimeSpan.Zero), Log);
-            WindowCapture.SavePng(poster, Path.Combine(dir, step.ImageFile));
-            (step.ImageWidth, step.ImageHeight) = (poster.PixelWidth, poster.PixelHeight);
             unsaved = true;
+            // ポスター(再生前に見せる画像)は動画の最初のフレーム。作れなくても、動画と操作は残す
+            try
+            {
+                BitmapSource poster = null!;
+                SlowWait.Run("動画の最初のフレームの取り出し", () => poster = VideoClips.Frame(Path.Combine(dir, step.VideoFile!), TimeSpan.Zero), Log);
+                (step.ImageWidth, step.ImageHeight) = (poster.PixelWidth, poster.PixelHeight);
+                WindowCapture.SavePng(poster, Path.Combine(dir, step.ImageFile));
+            }
+            catch (Exception e)
+            {
+                Log(e);
+                Failed?.Invoke("動画の表紙を保存できませんでした");
+            }
         }
         catch
         {
-            rec.Session.Steps.Remove(step); // 動画もポスターも無いステップは残さない
+            rec.Session.Steps.Remove(step); // 動画の無いステップは残さない
+            LostSteps++;
+            Failed?.Invoke("動画を保存できませんでした");
             StepCountChanged?.Invoke(rec.Session.Steps.Count);
             throw;
         }
@@ -221,7 +234,7 @@ sealed class RecorderEngine
         try { recorder = target.StartVideo(root, Path.Combine(dir, file), captureCursor, () => paused, fps); }
         catch
         {
-            VideoFailed?.Invoke("録画を始められませんでした");
+            Failed?.Invoke("録画を始められませんでした");
             throw;
         }
         if (recorder.AudioFailure is { } e) Log(new InvalidOperationException($"{file} の音を録れませんでした", e));
@@ -235,7 +248,7 @@ sealed class RecorderEngine
         var isClip = clip?.Recorder == recorder;
         if (!isClip && full != recorder) return; // もう止めた
         Log(new InvalidOperationException("録画が途中で止まりました", e));
-        VideoFailed?.Invoke("録画が途中で止まりました");
+        Failed?.Invoke("録画が途中で止まりました");
         if (isClip) StopClip();
         else StopFullVideo();
     }
@@ -556,7 +569,13 @@ sealed class RecorderEngine
         var shot = taken.Shot;
         lastTargetRoot = shot.Window;
         var file = rec.NextImageFile;
-        WindowCapture.SavePng(shot.Image, Path.Combine(dir, file));
+        try { WindowCapture.SavePng(shot.Image, Path.Combine(dir, file)); }
+        catch
+        {
+            LostSteps++;
+            Failed?.Invoke("画像を保存できませんでした");
+            throw;
+        }
         var step = rec.AddStep(trigger, taken.Window, file,
             shot.Image.PixelWidth, shot.Image.PixelHeight, taken.Time, op);
         step.Crop = shot.Crop; // 画像はアプリ全体。ダイアログなどを操作したときは、そのウィンドウだけが見えるようにトリミングしておく

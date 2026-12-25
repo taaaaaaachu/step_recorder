@@ -61,7 +61,7 @@ public partial class RecordBar : Window
         (settings.DefaultMode == RecordMode.Manual ? ModeManual : ModeClick).IsChecked = true;
         engine.StepCountChanged += n => Dispatcher.BeginInvoke(() => Count.Text = $"{n} 枚");
         engine.ClipChanged += recording => Dispatcher.BeginInvoke(() => OnClipChanged(recording));
-        engine.VideoFailed += message => Dispatcher.BeginInvoke(() => OnVideoFailed(message));
+        engine.Failed += message => Dispatcher.BeginInvoke(() => OnFailed(message));
         clipTimer.Tick += (_, _) => ShowClipTime();
         if (settings.DefaultMode == RecordMode.Video)
         {
@@ -371,8 +371,8 @@ public partial class RecordBar : Window
         ShowTabState();
     }
 
-    /// <summary>録画を始められない・途中で止まったことを、バーを出したままにして知らせる。前面を奪わず、録っている画面の邪魔もしない。</summary>
-    void OnVideoFailed(string message)
+    /// <summary>録画を続けられないことや、撮ったものを保存できなかったことを、バーを出したままにして知らせる。前面を奪わず、録っている画面の邪魔もしない。</summary>
+    void OnFailed(string message)
     {
         if (stopped) return;
         ShowLabel($"⚠ {message}");
@@ -401,6 +401,9 @@ public partial class RecordBar : Window
         ShowTabState();
     }
 
+    /// <summary>保存できずに失ったステップの数。閉じたあとに見る。</summary>
+    internal int LostSteps => engine.LostSteps;
+
     async void Stop_Click(object sender, RoutedEventArgs e)
     {
         if (stopped) return;
@@ -421,6 +424,8 @@ public partial class RecordBar : Window
             Progress.Report("記録を保存しています");
             return session;
         });
+        if (engine.LostSteps > 0)
+            MessageBox.Show(Progress, $"保存できなかったステップが {engine.LostSteps} 件あります。保存先の空きや接続を確かめてください。", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Warning);
         while (result.HasContent) // 編集前の状態も残しておく
         {
             try

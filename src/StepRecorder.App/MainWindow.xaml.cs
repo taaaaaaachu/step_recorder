@@ -33,8 +33,11 @@ public partial class MainWindow : Window
         };
     }
 
-    void Version_Click(object sender, MouseButtonEventArgs e) =>
-        Process.Start(new ProcessStartInfo(Updater.Repo) { UseShellExecute = true });
+    void Version_Click(object sender, MouseButtonEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo(Updater.Repo) { UseShellExecute = true }); }
+        catch (Exception ex) { Fail($"開けませんでした: {ex.Message}\n{Updater.Repo}"); }
+    }
 
     void ShowSettings()
     {
@@ -251,7 +254,7 @@ public partial class MainWindow : Window
             if (kept || existing != null) OpenEditor(bar.Result ?? SessionStore.Load(dir), dir, bar.Unsaved);
             else
             {
-                if (!failed) try { Directory.Delete(dir, true); } catch (IOException) { } // 失敗したときは理由(error.log)を残す
+                if (!failed && bar.LostSteps == 0) try { Directory.Delete(dir, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // 失敗したときは、理由(error.log)と書けたところまでを残す
                 Show();
             }
             bar.Progress?.Finish();
