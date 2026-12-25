@@ -253,6 +253,64 @@ public sealed class EditorSmokeTests : IDisposable
         Assert.True(Until(() => WindowOfScroller()?.StartsWith("step_recorder 編集") == true), "表示欄が戻らない");
     }
 
+    /// <summary>並べ替えても一覧のスクロール位置は変わらず、選んだステップが見える範囲から出るときだけ、見える所まで動く。</summary>
+    [DesktopTheory]
+    [InlineData(GroupMode.Sequence)]
+    [InlineData(GroupMode.ByScreen)]
+    public void 並べ替えても一覧が先頭に戻らない(GroupMode mode)
+    {
+        var rec = new Recording(new Session { TargetName = "Demo", CreatedAt = DateTimeOffset.Now });
+        for (var i = 0; i < 40; i++)
+        {
+            var file = rec.NextImageFile;
+            WindowCapture.SavePng(Solid(200, 100, Colors.SteelBlue), Path.Combine(dir, file));
+            rec.AddStep(CaptureTrigger.Manual, new("画面", "W", "Demo"), file, 200, 100, DateTimeOffset.Now);
+        }
+        SessionStore.Save(rec.Session, dir);
+        app = Open(AppExe, $"\"{dir}\"");
+        var editor = app.MainWindowHandle;
+        Wait(500);
+        var group = Find(editor, "Group");
+        ((ExpandCollapsePattern)group.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
+        Wait(300);
+        ((SelectionItemPattern)group.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem))[(int)mode]
+            .GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        ((ExpandCollapsePattern)group.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
+        Wait(500);
+
+        var list = Find(editor, "Steps");
+        var scroll = (ScrollPattern)list.GetCurrentPattern(ScrollPattern.Pattern);
+        double Percent() => scroll.Current.VerticalScrollPercent;
+        void Press(string name) => ((InvokePattern)Find(editor, new PropertyCondition(AutomationElement.NameProperty, name)).GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        var items = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem);
+        bool Inside(AutomationElement e)
+        {
+            var (r, view) = (e.Current.BoundingRectangle, list.Current.BoundingRectangle);
+            return !r.IsEmpty && r.Top >= view.Top - 1 && r.Bottom <= view.Bottom + 1;
+        }
+        AutomationElement Selected() => ((SelectionPattern)list.GetCurrentPattern(SelectionPattern.Pattern)).Current.GetSelection().Single();
+
+        scroll.SetScrollPercent(ScrollPattern.NoScroll, 50);
+        Wait(300);
+        var visible = list.FindAll(TreeScope.Descendants, items).Cast<AutomationElement>().Where(Inside).ToList();
+        ((SelectionItemPattern)visible[visible.Count / 2].GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        Wait(300);
+        var before = Percent();
+        Assert.InRange(before, 30, 70);
+
+        foreach (var name in new[] { "↓", "↑" })
+        {
+            Press(name);
+            Wait(300);
+            Assert.True(Math.Abs(Percent() - before) < 0.5, $"{name} でスクロール位置が動いた: {before:0.#}% → {Percent():0.#}%");
+        }
+
+        for (var i = 0; i < visible.Count + 2; i++) Press("↓");
+        Wait(300);
+        Assert.True(Percent() > before, "見える範囲から出ても、一覧がついてこない");
+        Assert.True(Inside(Selected()), "動かしたステップが見えない");
+    }
+
     /// <summary>画面一覧モードにすると、一覧も出力と同じく画面ごとに区切られる。</summary>
     [E2EFact]
     public void 画面一覧モードでは一覧を画面ごとに区切る()

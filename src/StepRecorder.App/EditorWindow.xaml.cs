@@ -95,9 +95,11 @@ public partial class EditorWindow : Window
 
     // ---- 一覧 ----
 
-    /// <summary>一覧を作り直し、session.Steps の select 番目を選ぶ。画面一覧モードでは出力と同じく画面ごとに区切る。</summary>
+    /// <summary>一覧を作り直し、session.Steps の select 番目を選ぶ。画面一覧モードでは出力と同じく画面ごとに区切る。スクロール位置は保つ。</summary>
     void RefreshList(int select)
     {
+        var scroller = Descendant<ScrollViewer>(Steps);
+        var (offset, selected) = (scroller?.VerticalOffset ?? 0, Steps.SelectedIndex);
         var items = session.Steps.Select((s, i) =>
             new StepView(s, Thumb(s), $"{i + 1}. {s.ScreenName}{VideoMark(s)}", s.Description, Export.ScreenOf(s))).ToList();
         Steps.ItemsSource = items;
@@ -105,6 +107,22 @@ public partial class EditorWindow : Window
         if ((GroupMode)Group.SelectedIndex == GroupMode.ByScreen) view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(StepView.Screen)));
         if (items.Count > 0) Steps.SelectedItem = items[Math.Clamp(select, 0, items.Count - 1)];
         else ShowStep(null);
+        if (scroller == null) return; // まだ表示していない
+        Steps.UpdateLayout(); // 中身の高さが決まってからでないと、先頭に丸められる
+        scroller.ScrollToVerticalOffset(offset);
+        Steps.UpdateLayout();
+        // 選んだ位置が変わったときだけ、見える所まで動かす(説明を書き終えただけでは動かさない)
+        if (Steps.SelectedIndex != selected && Steps.SelectedItem is { } item) Steps.ScrollIntoView(item);
+    }
+
+    static T? Descendant<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if ((child as T ?? Descendant<T>(child)) is { } found) return found;
+        }
+        return null;
     }
 
     static string VideoMark(Step s) =>
