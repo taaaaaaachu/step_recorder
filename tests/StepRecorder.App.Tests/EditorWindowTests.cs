@@ -66,7 +66,6 @@ public class EditorWindowTests
                 KeepsStateAfterTextEdit(Path.Combine(root, "text"));
                 ShowsSelectionAfterRegrouping(Path.Combine(root, "group"));
                 foreach (var length in new[] { 0, 60, -1 }) OpensWithBrokenImage(Path.Combine(root, "broken" + length), length);
-                app.Shutdown();
             }
             catch (Exception e) { error = ExceptionDispatchInfo.Capture(e); }
         });

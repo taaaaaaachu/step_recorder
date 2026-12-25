@@ -269,6 +269,21 @@ public sealed class RecorderE2ETests : IDisposable
     }
 
     [DesktopFact]
+    public void 書き終えられなかった動画のファイルは消す()
+    {
+        target = Open(SampleExe);
+        var path = Path.Combine(Directory.CreateDirectory(dir).FullName, "video.mp4");
+        using (new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Delete)) // 書けないが消せる
+        {
+            var engine = new RecorderEngine(new AppTarget(target), dir, new Settings { DefaultMode = RecordMode.Video });
+            engine.Start();
+            Wait(500);
+            Assert.Empty(engine.Stop().Videos);
+        }
+        Assert.False(File.Exists(path));
+    }
+
+    [DesktopFact]
     public void 動画の表紙を作れなくても_動画と操作は残す()
     {
         target = Open(SampleExe);

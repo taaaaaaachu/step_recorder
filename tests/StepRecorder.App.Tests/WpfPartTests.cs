@@ -1,8 +1,10 @@
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Threading;
 
 namespace StepRecorder.App.Tests;
 
@@ -38,6 +40,26 @@ public class WpfPartTests
         box.Undo();
         Assert.Equal("B の説明", box.Text);
         window.Close();
+    });
+
+    [DesktopFact]
+    public void WPFの表のセルは_見えない部品とみなさない() => OnSta(() =>
+    {
+        var grid = new DataGrid { ItemsSource = new[] { new { 数量 = "1" } } };
+        var window = new Window { Content = grid, Width = 300, Height = 200, ShowActivated = false };
+        window.Show();
+        var hwnd = new WindowInteropHelper(window).Handle;
+        var frame = new DispatcherFrame();
+        var find = Task.Run(() =>
+        {
+            AutomationElement Child(System.Windows.Automation.Condition c) => AutomationElement.FromHandle(hwnd).FindFirst(TreeScope.Subtree, c);
+            return (Cell: Uia.Describe(Child(new PropertyCondition(AutomationElement.ClassNameProperty, "DataGridCell"))), Window: Uia.Describe(Child(System.Windows.Automation.Condition.TrueCondition)));
+        });
+        find.ContinueWith(_ => frame.Continue = false);
+        Dispatcher.PushFrame(frame);
+        window.Close();
+        Assert.Equal((false, false, false), (find.Result.Cell.IsUnknown, find.Result.Cell.IsInput, find.Result.Cell.IsCached));
+        Assert.True(find.Result.Window.IsUnknown);
     });
 
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(nint hwnd);

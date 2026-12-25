@@ -167,9 +167,31 @@ public sealed class BrowserE2ETests : IDisposable
         Wait(200);
         Keys(hwnd, "def");
         PressKeys(hwnd, 0x0D);
+        Wait(500);
+        Keys(hwnd, "5");
+        PressKeys(hwnd, 0x0D);
+        Wait(500);
+        Keys(hwnd, "78");
+        PressKeys(hwnd, 0x0D);
         Wait(1500);
         engine.ToggleClip();
-        Assert.Equal(["a", "b", "c", "d", "e", "f"], Chars(Stop(engine)));
+        Assert.Equal(["a", "b", "c", "d", "e", "f", "5", "7", "8"], Chars(Stop(engine)));
+    }
+
+    [ChromeFact]
+    public void ページの余白を押してから打ったキーも_時間がたてば見える()
+    {
+        var hwnd = OpenPage();
+        var engine = Record();
+        engine.ToggleClip();
+        Wait(1000);
+        var page = AutomationElement.FromHandle(hwnd).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document)).Current.BoundingRectangle;
+        Click(hwnd, (int)page.Right - 60, (int)page.Bottom - 60);
+        Wait(300);
+        Keys(hwnd, "j");
+        Wait(5500);
+        engine.ToggleClip();
+        Assert.Equal(["j"], Chars(Stop(engine)));
     }
 
     [ChromeFact]

@@ -48,12 +48,23 @@ public class HiddenCharsTests
     [InlineData("xy", "xy", false)] // 前からあった文字
     [InlineData("a", "axy", true)] // 離れていなかった
     [InlineData("", "XY", true)] // CapsLock
+    [InlineData("1xy", "1xyxy", true)] // 前と同じ並びを続けて打った
     [InlineData(null, "xy", false)]
     public void 離れたあとに打った文字は_値に現れたときだけ戻す(string? before, string after, bool expected)
     {
         Hide(Mail, "x", left: true, value: before); Hide(Mail, "y", left: true, value: after);
         Assert.Equal(expected, hidden.Prove(after));
         Assert.Equal(expected ? "xy" : "", shown);
+    }
+
+    [Fact]
+    public void セルが編集欄に変わったら戻す()
+    {
+        Hide(Name with { IsInput = false }, "1", left: true);
+        Assert.False(hidden.Settle(Pin));
+        Hide(Name with { IsInput = false }, "2", left: true);
+        Assert.True(hidden.Settle(Mail));
+        Assert.Equal("2", shown);
     }
 
     [Fact]

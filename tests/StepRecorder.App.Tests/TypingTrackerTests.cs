@@ -4,7 +4,7 @@ namespace StepRecorder.App.Tests;
 
 public class TypingTrackerTests
 {
-    static FocusedField Field(string id, bool password = false, bool input = true) => new(null!, password, id, input);
+    static FocusedField Field(string id, bool password = false, bool input = true) => new(null!, password, id, input) { IsCached = true };
 
     static readonly FocusedField Id = Field("ID"), Name = Field("氏名"), Pin = Field("PIN", password: true),
         Cell = Field("セル", input: false), Button = Field("ボタン", input: false), Option = Field("候補", input: false) with { IsOption = true };
@@ -319,22 +319,24 @@ public class TypingTrackerTests
         var later = Stopwatch.Frequency; // 1 秒後
         values["ID"] = "A001";
         Key(Id); // 打たずに Tab
-        Assert.True(tracker.MaybeLeft(Id));
         Type(Id, Id, later);
-        Assert.True(tracker.MaybeLeft(Id));
+        Assert.True(tracker.MaybeLeft(Id, later * 9));
+        Assert.True(tracker.MaybeLeft(Id with { IsCached = false }, 1));
+        Assert.False(tracker.MaybeLeft(Id with { IsCached = false }, later)); // 固まれば答えないアプリなら、答えたフォーカスは今のもの
         Type(Pin, Pin, later + 1);
-        Assert.False(tracker.MaybeLeft(Id));
+        Assert.False(tracker.MaybeLeft(Id, 1));
 
         Key(Id, 0x0D); // 打たずに Enter
-        Assert.True(tracker.MaybeLeft(Id));
+        Assert.True(tracker.MaybeLeft(Id, 1));
         Key(Button);
-        Assert.True(tracker.MaybeLeft(Button));
+        Assert.True(tracker.MaybeLeft(Button, later * 2));
+        Assert.False(tracker.MaybeLeft(Button, later * 4)); // 値で確かめられない部品は、時間で決める
         tracker.Leave(0, Id, _ => false); // 打たずにほかの所をクリック
-        Assert.True(tracker.MaybeLeft(Id));
+        Assert.True(tracker.MaybeLeft(Id, 1));
         tracker.Stay(Id);
-        Assert.False(tracker.MaybeLeft(Id));
+        Assert.False(tracker.MaybeLeft(Id, 1));
         tracker.Leave(0, Button, _ => true); // ページの本体などは、中をクリックしても入力欄へ移りうる
-        Assert.True(tracker.MaybeLeft(Button));
+        Assert.True(tracker.MaybeLeft(Button, 1));
     }
 
     [Fact]
@@ -344,7 +346,7 @@ public class TypingTrackerTests
         Type(Id, Id, 1);
         Assert.False(tracker.Pass(Id, 0x0D, 0));
         Assert.False(tracker.Pass(Name with { IsMultiline = true }, 0x0D, 0));
-        Assert.False(tracker.MaybeLeft(Id));
+        Assert.False(tracker.MaybeLeft(Id, 1));
         Assert.True(tracker.Pass(Id, 0x09, 0));
     }
 
@@ -401,6 +403,57 @@ public class TypingTrackerTests
         values["ID"] = "漢字";
         tracker.Confirm(Id, 4); Add(tracker.Flush());
         Assert.Equal(["ID=かんじ@2", "ID=漢字@4"], log);
+    }
+
+    [Fact]
+    public void すぐ送信しても_変換を確定した時点の値が残る()
+    {
+        Type(Id, Id, 1);
+        values["ID"] = "";
+        Assert.Null(tracker.FlushComposition()); // 確定するまで値に入らないアプリ
+        values["ID"] = "こんにちは";
+        Add(tracker.FlushComposition()); tracker.Confirm(Id, 2);
+        values["ID"] = ""; // 送信した
+        Add(tracker.Flush());
+        Assert.Equal(["ID=こんにちは@1"], log);
+    }
+
+    [Theory]
+    [InlineData(true)] // 少しあとに空になる
+    [InlineData(false)] // 選択されたまま残る
+    public void Enterのあと同じ値を打ち直しても残る(bool clears)
+    {
+        values["ID"] = "1";
+        Type(Id, Id, 1); Key(Id, 0x0D);
+        if (clears) { values["ID"] = ""; tracker.Probe(Id); values["ID"] = "1"; }
+        Type(Id, Id, Stopwatch.Frequency); Key(Id, 0x0D);
+        Assert.Equal(["ID=1@1", "ID=1@" + Stopwatch.Frequency], log);
+    }
+
+    [Theory]
+    [InlineData(0x0D, "", false)]
+    [InlineData(0x0D, "ab", true)] // 送信がまだ済んでいない
+    [InlineData(0x09, "", true)] // 離れると消える欄
+    public void Enterで空になっても同じ欄にいれば_離れていない(int vk, string after, bool left)
+    {
+        values["ID"] = "ab";
+        Type(Id, Id, 1); Key(Id, vk);
+        values["ID"] = after;
+        tracker.Probe(Id);
+        Assert.Equal(left, tracker.MaybeLeft(Id, 1));
+    }
+
+    [Fact]
+    public void 離れたときの値は_押した時点のものを使い_送信や書式で変わったら覚え直す()
+    {
+        values["ID"] = "5"; // 処理するころには、次の文字が入っている
+        tracker.Pass(Id with { Value = "" }, 0x0D, 0);
+        Assert.Equal("", tracker.Before(Id));
+        values["ID"] = "1,000";
+        tracker.Probe(Id);
+        Assert.Equal("1,000", tracker.Before(Id));
+        tracker.Probe(Name); // 離れた欄ではない
+        Assert.Equal("1,000", tracker.Before(Id));
     }
 
     [Fact]

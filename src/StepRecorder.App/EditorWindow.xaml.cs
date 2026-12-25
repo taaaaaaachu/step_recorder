@@ -117,7 +117,10 @@ public partial class EditorWindow : Window
         var scroller = Descendant<ScrollViewer>(Steps);
         var (offset, selected, focused) = (scroller?.VerticalOffset ?? 0, Steps.SelectedIndex, Steps.IsKeyboardFocusWithin);
         var items = session.Steps.Select((s, i) =>
-            new StepView(s, Thumb(s), $"{i + 1}. {s.ScreenName}{VideoMark(s)}{(Thumb(s) == null ? "  ⚠ 画像を読めません" : "")}", s.Description, Export.ScreenOf(s))).ToList();
+        {
+            var thumb = Thumb(s);
+            return new StepView(s, thumb, $"{i + 1}. {s.ScreenName}{VideoMark(s)}{(thumb == null ? "  ⚠ 画像を読めません" : "")}", s.Description, Export.ScreenOf(s));
+        }).ToList();
         keepStep = rowsOnly;
         Steps.ItemsSource = items;
         var view = CollectionViewSource.GetDefaultView(items);

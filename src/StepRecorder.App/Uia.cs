@@ -34,7 +34,10 @@ static class Uia
             new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox), new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit)))) is { } e
             && Describe(e) is { IsInput: true } field ? field : null);
 
-    static FocusedField Describe(AutomationElement e)
+    // 部品の情報を、アプリの画面のスレッドがその場で答えるもの。固まっている間は答えが返らない
+    static readonly string[] Direct = ["WPF", "WinForm", "Win32", "XAML"];
+
+    internal static FocusedField Describe(AutomationElement e)
     {
         var type = e.Current.ControlType;
         // ブラウザーのページ本体は、URL を値に持つ読み取り専用の Document
@@ -46,7 +49,9 @@ static class Uia
             IsMultiline = input && type == ControlType.Document || text && type != ControlType.Edit,
             // 部品を UI Automation に出さないアプリでは、ウィンドウや枠にフォーカスがあるように見える
             IsUnknown = (type == ControlType.Window || type == ControlType.Pane || type == ControlType.Custom)
-                && !text && !e.TryGetCurrentPattern(ValuePattern.Pattern, out _),
+                && !text && !e.TryGetCurrentPattern(ValuePattern.Pattern, out _)
+                && !e.TryGetCurrentPattern(GridItemPattern.Pattern, out _) && !e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out _), // 表のセル
+            IsCached = !Direct.Contains(e.Current.FrameworkId),
         };
     }
 
@@ -101,6 +106,12 @@ sealed record FocusedField(AutomationElement Element, bool Password, string Id, 
 
     /// <summary>中の部品が見えず、どの欄に打っているか分からないか。</summary>
     public bool IsUnknown { get; init; }
+
+    /// <summary>アプリが固まっている間も、古いフォーカスを答えうるか(ブラウザーなど、別のプロセスが控えから答えるもの)。</summary>
+    public bool IsCached { get; init; }
+
+    /// <summary>欄を離れる操作をしたときの値。読んでいなければ null。</summary>
+    public string? Value { get; init; }
 
     /// <summary>別の欄だと分かっているか。</summary>
     public bool Differs(FocusedField other) => Id != "" && other.Id != "" && Id != other.Id;
