@@ -21,7 +21,8 @@ static class Uia
     public static FocusedField? Focused()
     {
         var e = Try(() => AutomationElement.FocusedElement);
-        return e == null ? null : new(e, Try(() => (object)e.Current.IsPassword) is not false, Try(() => string.Join('.', e.GetRuntimeId() ?? [])) ?? "");
+        return e == null ? null : new(e, Try(() => (object)e.Current.IsPassword) is not false, Try(() => string.Join('.', e.GetRuntimeId() ?? [])) ?? "",
+            Try(() => e.Current.ControlType) is not { } type || type == ControlType.Edit || type == ControlType.Document || type == ControlType.ComboBox);
     }
 
     /// <summary>部品情報。矩形はスクリーン上の座標。</summary>
@@ -56,13 +57,23 @@ static class Uia
     }
 }
 
-/// <summary>フォーカスのある欄。Id は RuntimeId(取れなければ空)。</summary>
-sealed record FocusedField(AutomationElement Element, bool Password, string Id)
+/// <summary>
+/// フォーカスのある欄。Id は RuntimeId(取れなければ空)。IsInput は文字の入力欄か(表のセルなどは false。種類が取れなければ true)。
+/// 押した直後に調べると、まだ前の欄にある(Tab の処理が済んでいない)ことがあり、処理するときに調べると、もう次の欄にあることがある。
+/// </summary>
+sealed record FocusedField(AutomationElement Element, bool Password, string Id, bool IsInput)
 {
-    /// <summary>
-    /// 打った文字を伏せるか。押した直後は前の欄(Tab の処理が済んでいない)、処理するときは次の欄のことがあるので、
-    /// 両方で同じ普通の欄だと分かったときだけ伏せない。
-    /// </summary>
+    /// <summary>別の欄だと分かっているか。</summary>
+    public bool Differs(FocusedField other) => Id != "" && other.Id != "" && Id != other.Id;
+
+    /// <summary>打った文字を伏せるか。パスワード欄でないと分かったときだけ伏せない。セルは打つと編集欄に変わるので、欄が変わっていてもよい。</summary>
     public static bool Hides(FocusedField? pressed, FocusedField? now) =>
-        pressed is not { Password: false } || now is not { Password: false } || pressed.Id != now.Id;
+        pressed is not { Password: false } || now is not { Password: false } || pressed.IsInput && pressed.Id != now.Id;
+
+    /// <summary>打ち始めた欄。押した直後の欄に入っていなければ(セルか、pressedUnchanged = 前に記録した値のまま)、処理するときの入力欄。</summary>
+    public static FocusedField? Started(FocusedField? pressed, FocusedField? now, Func<bool> pressedUnchanged)
+    {
+        if (pressed == null || now is not { IsInput: true } || !now.Differs(pressed)) return pressed;
+        return !pressed.IsInput || !pressed.Password && pressedUnchanged() ? now : pressed;
+    }
 }
