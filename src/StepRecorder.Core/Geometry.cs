@@ -61,11 +61,15 @@ public static class Geometry
     /// <summary>
     /// 覚えていたウィンドウの位置 saved を今のモニター構成で開く位置。work は saved が重なるモニターの作業領域(どれとも重ならなければ null)。
     /// 重なるモニターが無ければメインモニター(primaryWork)の真ん中に、はみ出す大きさならそのモニターに収めて真ん中に置く。
+    /// 端が少し重なるだけ(つかんで動かせない)なら、そのモニターの内側に寄せる。
     /// </summary>
     public static PixelRect RestoreIn(PixelRect saved, PixelRect? work, PixelRect primaryWork)
     {
         if (work == null) return CenterIn(primaryWork, saved.Width, saved.Height);
-        return saved.Width <= work.Width && saved.Height <= work.Height ? saved : CenterIn(work, saved.Width, saved.Height);
+        if (saved.Width > work.Width || saved.Height > work.Height) return CenterIn(work, saved.Width, saved.Height);
+        var shownWidth = Math.Min(saved.X + saved.Width, work.X + work.Width) - Math.Max(saved.X, work.X);
+        var shownHeight = Math.Min(saved.Y + saved.Height, work.Y + work.Height) - Math.Max(saved.Y, work.Y);
+        return shownWidth < Math.Min(100, saved.Width) || shownHeight < Math.Min(100, saved.Height) ? KeepIn(saved, work, 0) : saved;
     }
 
     /// <summary>

@@ -232,6 +232,21 @@ public sealed class RecordBarTests : IDisposable
         Assert.False(IsOpen()); // ホットキーで操作しても出てこない
     }
 
+    /// <summary>続けて記録では、前の index.html が残っている。</summary>
+    [DesktopFact]
+    public void 止めたら_前のHTMLも新しくする()
+    {
+        Directory.CreateDirectory(dir);
+        var html = Path.Combine(dir, Export.HtmlFile);
+        File.WriteAllText(html, "前の内容");
+        Show(RecordMode.Manual);
+        bar!.Dispatcher.Invoke(() => bar.CaptureButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)));
+        Assert.True(Until(() => File.Exists(Path.Combine(dir, SessionStore.FileName))), "撮れない");
+        _ = bar.Dispatcher.BeginInvoke(bar.Close); // 止めてから閉じる
+        Assert.True(thread!.Join(10000), "閉じない");
+        Assert.Contains("images/0001.png", File.ReadAllText(html));
+    }
+
     [DesktopFact]
     public void 録画が途中で止まったら_バーを出したままにして知らせる()
     {
@@ -361,6 +376,8 @@ public sealed class RecordBarTests : IDisposable
         var m = Monitors.All().Single(x => x.Primary);
         using var cover = ColorWindow.Cover(m, Colors.Blue);
         ColorWindow.EnsureCovered(m);
+        // バーは対象のあるモニターに出るので、対象をメイン画面に置く
+        Native.SetWindowPos(sample.MainWindowHandle, 0, m.Bounds.X + 50, m.Bounds.Y + 100, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
         Show();
         WaitClosed();
         ColorWindow.EnsureCovered(m);

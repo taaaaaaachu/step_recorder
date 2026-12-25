@@ -23,7 +23,9 @@ public partial class EditorWindow : Window
     readonly Session session;
     readonly string dir;
     readonly Dictionary<string, BitmapSource?> thumbs = [];
-    readonly List<string> maybeUnused = []; // 消したステップや足したフレームのファイル。保存したとき、どのステップも使っていなければ消す
+    readonly List<string> maybeUnused = []; // 消したステップや足したフレームのファイル。閉じるとき、保存した記録が使っていなければ消す
+    HashSet<string> savedFiles; // 保存してある session.json が使っているファイル
+    readonly Dictionary<FullVideo, (TimeSpan Duration, int Width, int Height)> fullInfo = []; // 読めた全編の動画
     readonly SessionHistory history = new();
     bool dirty, loading;
     bool textCheckpointed; // 文字の編集は、欄で編集を始めてから終えるまでを1回分として控える
@@ -61,7 +63,8 @@ public partial class EditorWindow : Window
         Native.SetWindowPos(hwnd, 0, to.X, to.Y, to.Width, to.Height, flags);
     }
 
-    public EditorWindow(Session session, string dir, GroupMode mode)
+    /// <summary>unsaved は、session をまだ保存できていないか(閉じるときに保存を確かめる)。</summary>
+    public EditorWindow(Session session, string dir, GroupMode mode, bool unsaved = false)
     {
         InitializeComponent();
         Player.Ended += Player_Ended;
@@ -71,6 +74,8 @@ public partial class EditorWindow : Window
         ClipSlider.AddHandler(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler((_, _) => ClipSlider.Focus()), handledEventsToo: true);
         this.session = session;
         this.dir = dir;
+        dirty = unsaved;
+        savedFiles = FilesOf(session);
         Title = $"step_recorder 編集 — {dir}";
         loading = true;
         Group.SelectedIndex = (int)mode;
@@ -83,11 +88,18 @@ public partial class EditorWindow : Window
         StepListColumn.Width = new GridLength(ratio, GridUnitType.Star);
         EditColumn.Width = new GridLength(1 - ratio, GridUnitType.Star);
         loading = false;
-        if (session.Videos.Count > 0)
+        foreach (var v in session.Videos)
         {
-            FullVideoBox.ItemsSource = session.Videos.Select((_, i) => $"録画 {i + 1}").ToList();
-            FullVideoBox.Visibility = session.Videos.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-            SelectFullVideo(session.Videos[0]);
+            // 消された・壊れた動画はタイムラインに出さない。ほかのステップは編集できるように開く
+            try { if (VideoClips.Info(FullPath(v.File)) is { Width: > 0, Height: > 0 } info) fullInfo[v] = info; }
+            catch (Exception) { }
+        }
+        if (fullInfo.Count > 0)
+        {
+            foreach (var v in session.Videos.Where(fullInfo.ContainsKey))
+                FullVideoBox.Items.Add(new ComboBoxItem { Content = $"録画 {session.Videos.IndexOf(v) + 1}", Tag = v });
+            FullVideoBox.Visibility = fullInfo.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+            SelectFullVideo(session.Videos.First(fullInfo.ContainsKey));
         }
         RefreshList(0);
         if (session.Steps.Count == 0 && full != null) ShowVideoView(); // 動画だけの記録
@@ -95,9 +107,12 @@ public partial class EditorWindow : Window
 
     // ---- 一覧 ----
 
-    /// <summary>一覧を作り直し、session.Steps の select 番目を選ぶ。画面一覧モードでは出力と同じく画面ごとに区切る。</summary>
+    /// <summary>一覧を作り直し、session.Steps の select 番目を選ぶ。画面一覧モードでは出力と同じく画面ごとに区切る。スクロール位置は保つ。</summary>
     void RefreshList(int select)
     {
+        UpdateTicks();
+        var scroller = Descendant<ScrollViewer>(Steps);
+        var (offset, selected, focused) = (scroller?.VerticalOffset ?? 0, Steps.SelectedIndex, Steps.IsKeyboardFocusWithin);
         var items = session.Steps.Select((s, i) =>
             new StepView(s, Thumb(s), $"{i + 1}. {s.ScreenName}{VideoMark(s)}", s.Description, Export.ScreenOf(s))).ToList();
         Steps.ItemsSource = items;
@@ -105,6 +120,27 @@ public partial class EditorWindow : Window
         if ((GroupMode)Group.SelectedIndex == GroupMode.ByScreen) view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(StepView.Screen)));
         if (items.Count > 0) Steps.SelectedItem = items[Math.Clamp(select, 0, items.Count - 1)];
         else ShowStep(null);
+        if (scroller == null) return; // まだ表示していない
+        Steps.UpdateLayout(); // 中身の高さが決まってからでないと、先頭に丸められる
+        scroller.ScrollToVerticalOffset(offset);
+        Steps.UpdateLayout();
+        // 選んだ位置が変わったときだけ、見える所まで動かす(説明を書き終えただけでは動かさない)
+        if (Steps.SelectedIndex != selected && Steps.SelectedItem is { } item) Steps.ScrollIntoView(item);
+        if (!focused) return;
+        // 続けてキーで操作できるよう、作り直して外れたフォーカスを戻す
+        Steps.UpdateLayout();
+        if (Steps.ItemContainerGenerator.ContainerFromItem(Steps.SelectedItem) is ListBoxItem row) row.Focus();
+        else Steps.Focus();
+    }
+
+    static T? Descendant<T>(DependencyObject parent) where T : DependencyObject
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if ((child as T ?? Descendant<T>(child)) is { } found) return found;
+        }
+        return null;
     }
 
     static string VideoMark(Step s) =>
@@ -141,11 +177,20 @@ public partial class EditorWindow : Window
     /// <summary>サムネイルを一覧の幅に合わせて大きくする。既定の幅(約 320)で 110。</summary>
     void Steps_SizeChanged(object sender, SizeChangedEventArgs e) => Steps.Resources["ThumbWidth"] = Math.Max(110, e.NewSize.Width * 0.34);
 
+    /// <summary>欄の文章を入れ替える。欄の Ctrl+Z で前のステップの文章に戻らないよう、欄の取り消し履歴も消す。</summary>
+    internal static void SetText(TextBox box, string text)
+    {
+        box.Text = text;
+        box.IsUndoEnabled = false; // 切ると履歴が消える
+        box.IsUndoEnabled = true;
+    }
+
     void ShowStep(Step? s)
     {
+        CancelDrag();
         loading = true;
-        ScreenName.Text = s?.ScreenName ?? "";
-        Description.Text = s?.Description ?? "";
+        SetText(ScreenName, s?.ScreenName ?? "");
+        SetText(Description, s?.Description ?? "");
         SpeedBox.SelectedIndex = Array.IndexOf(PlaybackSpeed.Choices, s?.Speed ?? 1);
         FpsBox.ItemsSource = null;
         if (s?.VideoFile is { } video && RecordedFps(video) is { } recorded)
@@ -194,18 +239,9 @@ public partial class EditorWindow : Window
         var i = CurrentIndex;
         Checkpoint();
         session.Steps.Remove(s);
-        maybeUnused.Add(s.ImageFile); // ファイルは保存したときに消す(元に戻したものは消さない)
+        maybeUnused.Add(s.ImageFile); // ファイルは閉じるときに消す(元に戻したものは消さない)
         if (s.VideoFile != null) maybeUnused.Add(s.VideoFile);
         RefreshList(i);
-    }
-
-    /// <summary>ステップを消し、続けて Delete を押せるよう、次に選ばれたステップにフォーカスを戻す(一覧を作り直すと外れる)。</summary>
-    void DeleteStepByKey()
-    {
-        DeleteStep_Click(this, new());
-        Steps.UpdateLayout();
-        if (Steps.ItemContainerGenerator.ContainerFromItem(Steps.SelectedItem) is ListBoxItem item) item.Focus();
-        else Steps.Focus();
     }
 
     // ---- 文字の編集 ----
@@ -226,6 +262,7 @@ public partial class EditorWindow : Window
 
     void TextCheckpoint()
     {
+        dirty = true; // 欄にいるまま保存したあとの続きも、未保存にする
         if (textCheckpointed) return;
         Checkpoint();
         textCheckpointed = true;
@@ -233,8 +270,11 @@ public partial class EditorWindow : Window
 
     void Field_LostFocus(object sender, RoutedEventArgs e)
     {
+        if (!textCheckpointed) return;
         textCheckpointed = false;
-        RefreshList(CurrentIndex);
+        // 一覧のステップを押して離れたときは、選び終えてから作り直す(先に作り直すと、押した行が無くなって選べない)
+        if (Steps.IsKeyboardFocusWithin) Dispatcher.BeginInvoke(() => RefreshList(CurrentIndex));
+        else RefreshList(CurrentIndex);
     }
 
     // ---- 強調枠とトリミング ----
@@ -429,9 +469,19 @@ public partial class EditorWindow : Window
         Redraw();
     }
 
+    /// <summary>ドラッグをやめる。ドラッグしている枠が消えたり、別のステップに替わったりする前に呼ぶ。</summary>
+    void CancelDrag()
+    {
+        if (drag == Drag.None) return;
+        drag = Drag.None;
+        preview = null;
+        Overlay.ReleaseMouseCapture();
+    }
+
     void DeleteHighlight_Click(object sender, RoutedEventArgs e)
     {
         if (Current is not { } s || selectedHighlight < 0 || selectedHighlight >= s.Highlights.Count) return;
+        CancelDrag();
         Checkpoint();
         s.Highlights.RemoveAt(selectedHighlight);
         selectedHighlight = -1;
@@ -461,7 +511,7 @@ public partial class EditorWindow : Window
         if (e.Key == Key.Y && Keyboard.Modifiers == ModifierKeys.Control) { Redo(); e.Handled = true; return; }
         if (e.Key == Key.Delete)
         {
-            if (Steps.IsKeyboardFocusWithin) DeleteStepByKey(); // 一覧を選んでいればステップ、そうでなければ強調枠
+            if (Steps.IsKeyboardFocusWithin) DeleteStep_Click(this, new()); // 一覧を選んでいればステップ、そうでなければ強調枠
             else DeleteHighlight_Click(this, new());
             e.Handled = true;
         }
@@ -621,7 +671,7 @@ public partial class EditorWindow : Window
         if (!fileFps.TryGetValue(video, out var fps))
         {
             try { fps = VideoClips.FrameRate(FullPath(video)); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or SharpGen.Runtime.SharpGenException) { fps = null; } // 消された動画。再生しようとしたときに知らせる
+            catch (Exception) { fps = null; } // 消された・壊れた動画。再生しようとしたときに知らせる
             fileFps[video] = fps;
         }
         return fps;
@@ -671,25 +721,24 @@ public partial class EditorWindow : Window
     /// <summary>タイムラインに出す全編を v にする(続けて記録した記録は全編が何本かある)。区間の指定は取り消す。</summary>
     void SelectFullVideo(FullVideo v)
     {
-        if (v == full) return;
+        if (v == full || !fullInfo.TryGetValue(v, out var info)) return;
         LeaveVideoView();
         full = v;
         TimelinePanel.Visibility = Visibility.Visible;
-        var (duration, width, height) = VideoClips.Info(FullPath(v.File));
-        TimeSlider.Maximum = duration.TotalSeconds;
-        fullSize = (width, height);
+        TimeSlider.Maximum = info.Duration.TotalSeconds;
+        fullSize = (info.Width, info.Height);
         MoveSlider(TimeSpan.Zero);
         (rangeStart, rangeEnd) = (null, null);
         RangeLabel.Text = "";
         loading = true;
-        FullVideoBox.SelectedIndex = session.Videos.IndexOf(v);
+        FullVideoBox.SelectedItem = FullVideoBox.Items.Cast<ComboBoxItem>().First(i => i.Tag == v);
         loading = false;
         UpdateTicks();
     }
 
     void FullVideo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (!loading && FullVideoBox.SelectedIndex >= 0) SelectFullVideo(session.Videos[FullVideoBox.SelectedIndex]);
+        if (!loading && FullVideoBox.SelectedItem is ComboBoxItem { Tag: FullVideo v }) SelectFullVideo(v);
     }
 
     /// <summary>表示欄に全編の動画を出す(ステップの画像と強調枠の編集は隠す)。</summary>
@@ -832,11 +881,7 @@ public partial class EditorWindow : Window
         SetFullPlaying(!fullPlaying);
     }
 
-    void AddFrame_Click(object sender, RoutedEventArgs e)
-    {
-        var time = SliderTime;
-        InsertFromVideo(CaptureTrigger.Manual, VideoClips.Frame(FullPath(full!.File), time), time, _ => { });
-    }
+    void AddFrame_Click(object sender, RoutedEventArgs e) => InsertFromVideo(CaptureTrigger.Manual, SliderTime, _ => { });
 
     void RangeStart_Click(object sender, RoutedEventArgs e) { rangeStart = SliderTime; ShowRange(); }
     void RangeEnd_Click(object sender, RoutedEventArgs e) { rangeEnd = SliderTime; ShowRange(); }
@@ -851,18 +896,18 @@ public partial class EditorWindow : Window
             MessageBox.Show(this, "「区間の開始」と「区間の終了」で、開始より後に終了を指定してください。", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
-        InsertFromVideo(CaptureTrigger.Video, VideoClips.Frame(FullPath(full!.File), start), start,
-            st => (st.VideoFile, st.VideoStart, st.VideoEnd, st.CutStart, st.CutEnd, st.HideKeys, st.HideMouse, st.HideAudio) = (full.File, start, end, start, end, fullHideKeys, fullHideMouse, fullHideAudio));
+        if (!InsertFromVideo(CaptureTrigger.Video, start,
+            st => (st.VideoFile, st.VideoStart, st.VideoEnd, st.CutStart, st.CutEnd, st.HideKeys, st.HideMouse, st.HideAudio) = (full!.File, start, end, start, end, fullHideKeys, fullHideMouse, fullHideAudio))) return;
         (rangeStart, rangeEnd) = (null, null);
         RangeLabel.Text = "";
     }
 
-    /// <summary>全編の動画の time から作ったステップを、時刻の順の位置に入れる。画面名などは直前のステップに合わせる。</summary>
-    void InsertFromVideo(CaptureTrigger trigger, BitmapSource image, TimeSpan time, Action<Step> setup)
+    /// <summary>全編の動画の time から作ったステップを、時刻の順の位置に入れる。画面名などは直前のステップに合わせる。フレームを取り出せなければ何もせず false。</summary>
+    bool InsertFromVideo(CaptureTrigger trigger, TimeSpan time, Action<Step> setup)
     {
+        if (SaveFrame(full!.File, time) is not var (file, image)) return false;
         Checkpoint();
         var rec = new Recording(session);
-        var file = SaveImage(image);
         var index = Recording.IndexByVideoTime(session.Steps, full!.File, time);
         var near = index > 0 ? session.Steps[index - 1] : session.Steps.FirstOrDefault();
         var st = rec.AddStep(trigger, near?.Window ?? new("", "", session.TargetName), file, image.PixelWidth, image.PixelHeight, DateTimeOffset.Now);
@@ -871,18 +916,27 @@ public partial class EditorWindow : Window
         setup(st);
         session.Steps.Remove(st);
         session.Steps.Insert(index, st);
-        UpdateTicks();
         RefreshList(index);
+        return true;
     }
 
-    /// <summary>編集画面で作った画像を images に保存し、そのファイル名を返す。</summary>
-    string SaveImage(BitmapSource image)
+    /// <summary>動画の time のフレームを images に保存し、そのファイル名と画像を返す。できなければ知らせて null(ステップを変える前に呼ぶ)。</summary>
+    (string File, BitmapSource Image)? SaveFrame(string video, TimeSpan time)
     {
-        // 消したステップの画像(保存までは残っていて、元に戻せる)と名前がぶつからないよう時刻を付ける
-        var file = $"images/{new Recording(session).NextId:D4}-{DateTime.Now:HHmmssfff}.png";
-        WindowCapture.SavePng(image, System.IO.Path.Combine(dir, file));
-        maybeUnused.Add(file);
-        return file;
+        // 消したステップの画像(閉じるまでは残っていて、元に戻せる)と名前がぶつからないよう時刻を付ける
+        var file = $"images/{new Recording(session).NextId:D4}-{DateTime.Now:yyyyMMddHHmmssfff}.png";
+        try
+        {
+            maybeUnused.Add(file);
+            var image = VideoClips.Frame(FullPath(video), time);
+            WindowCapture.SavePng(image, System.IO.Path.Combine(dir, file));
+            return (file, image);
+        }
+        catch (Exception ex) // 壊れた動画・空きが無いなど。編集中の内容は失わせない
+        {
+            MessageBox.Show(this, $"動画からフレームを取り出せませんでした: {ex.Message}", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Error);
+            return null;
+        }
     }
 
     // ---- 動画のステップの区間 ----
@@ -906,7 +960,7 @@ public partial class EditorWindow : Window
         ClipPanel.Visibility = Visibility.Collapsed;
         if (s?.VideoFile == null) return;
         try { clipDuration = VideoClips.Info(FullPath(s.VideoFile)).Duration; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; } // 消された動画。再生しようとしたときに知らせる
+        catch (Exception) { return; } // 消された・壊れた動画。再生しようとしたときに知らせる
         ClipPanel.Visibility = Visibility.Visible;
         clipQuiet = true; // Maximum を変えると値が丸められて ValueChanged が来る。MoveClipSlider で戻す
         ClipSlider.Minimum = 0; // 前のステップの範囲が残っていても、次の Maximum が丸められないように
@@ -969,16 +1023,15 @@ public partial class EditorWindow : Window
             MessageBox.Show(this, "開始より後に終了が来るようにしてください。", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
+        // 開始を変えたら、ポスターは区間の最初のフレームにする
+        var poster = newStart == null ? null : SaveFrame(s.VideoFile!, start);
+        if (newStart != null && poster == null) return;
         Checkpoint();
         if (IsFromFull(s)) (s.CutStart, s.CutEnd) = (s.CutStart ?? s.VideoStart ?? TimeSpan.Zero, s.CutEnd ?? s.VideoEnd ?? clipDuration); // 前のバージョンで切り出したもの
         s.VideoStart = start < OneFrame ? null : start;
         s.VideoEnd = clipDuration - end < OneFrame ? null : end;
-        if (newStart != null) SetPoster(s);
-        if (IsFromFull(s))
-        {
-            s.VideoTime = start; // タイムラインの目盛りと、選んだときに飛ぶ位置
-            UpdateTicks();
-        }
+        if (poster is { } p) SetPoster(s, p.File);
+        if (IsFromFull(s)) s.VideoTime = start; // タイムラインの目盛りと、選んだときに飛ぶ位置
         RefreshList(CurrentIndex);
         ShowClipRange(s); // 一覧の行(record)が前と同じ値だと選び直しにならず、ShowStep が呼ばれない
     }
@@ -993,21 +1046,21 @@ public partial class EditorWindow : Window
             MessageBox.Show(this, "使う区間(塗った所)の中で、分ける位置を選んでください。", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
+        if (SaveFrame(s.VideoFile!, at) is not var (poster, _)) return;
         Checkpoint();
         var i = CurrentIndex;
         var after = Recording.SplitVideo(s, at, new Recording(session).NextId);
-        SetPoster(after);
+        SetPoster(after, poster);
         if (IsFromFull(s)) after.VideoTime = at;
         session.Steps.Insert(i + 1, after);
-        UpdateTicks();
         RefreshList(i + 1);
     }
 
-    /// <summary>ポスターを区間の最初のフレームにする(前のものは、使われていなければ保存したときに消す)。</summary>
-    void SetPoster(Step s)
+    /// <summary>ポスターを file に替える(前のものは、使われていなければ閉じるときに消す)。</summary>
+    void SetPoster(Step s, string file)
     {
         maybeUnused.Add(s.ImageFile);
-        s.ImageFile = SaveImage(VideoClips.Frame(FullPath(s.VideoFile!), s.VideoStart ?? TimeSpan.Zero));
+        s.ImageFile = file;
     }
 
     /// <summary>ステップ一覧の幅を覚える。覚えられなくても編集には差し支えないので黙って続ける。</summary>
@@ -1043,6 +1096,13 @@ public partial class EditorWindow : Window
         var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "書き出すフォルダ", InitialDirectory = System.IO.Path.GetDirectoryName(dir) };
         if (dialog.ShowDialog(this) != true) return;
         var outDir = dialog.FolderName;
+        if (Export.IsRecording(outDir))
+        {
+            MessageBox.Show(this, "そのフォルダには記録が入っています。上書きして元の画像を失わないよう、別のフォルダを選んでください。", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return;
+        }
+        if (File.Exists(System.IO.Path.Combine(outDir, Export.HtmlFile)) && MessageBox.Show(this, $"そのフォルダには {Export.HtmlFile} があります。上書きしますか?",
+                "step_recorder", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         ExportForDistribution(System.IO.Path.Combine(outDir, Export.HtmlFile),
             (snapshot, mode, format, makeClip) => Export.ExportForDistribution(snapshot, dir, outDir, mode, format, makeClip));
     }
@@ -1080,7 +1140,7 @@ public partial class EditorWindow : Window
                 done++;
             }));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+        catch (Exception ex) // 壊れた動画では Media Foundation などの例外も来る。編集中の内容は失わせない
         {
             MessageBox.Show(this, $"書き出せませんでした: {ex.Message}", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Error);
             return;
@@ -1201,12 +1261,12 @@ public partial class EditorWindow : Window
 
     bool Save()
     {
+        // session.json だけ書けて HTML で失敗することもあるので、どちらの記録が使うファイルも残す
+        savedFiles.UnionWith(FilesOf(session));
         try
         {
             Export.SaveAll(session, dir, (GroupMode)Group.SelectedIndex);
-            foreach (var f in maybeUnused.Distinct().Where(f => session.FullVideo(f) == null && session.Steps.All(s => s.ImageFile != f && s.VideoFile != f)))
-                File.Delete(System.IO.Path.Combine(dir, f));
-            maybeUnused.Clear();
+            savedFiles = FilesOf(session);
             dirty = false;
             return true;
         }
@@ -1217,12 +1277,26 @@ public partial class EditorWindow : Window
         }
     }
 
+    /// <summary>s が使っているファイル。</summary>
+    static HashSet<string> FilesOf(Session s) =>
+        [.. s.Steps.SelectMany(st => new[] { st.ImageFile, st.VideoFile }).Concat(s.Videos.Select(v => v.File)).OfType<string>()];
+
+    /// <summary>保存した記録が使っていないファイルを消す。保存したあとでも元に戻せるよう、閉じるまでは消さない。</summary>
+    void DeleteUnused()
+    {
+        foreach (var f in maybeUnused.Distinct().Where(f => f != "" && !savedFiles.Contains(f)))
+            try { File.Delete(FullPath(f)); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // 残っても記録には差し支えない
+    }
+
     void Save_Click(object sender, RoutedEventArgs e) => Save();
 
     void OpenHtml_Click(object sender, RoutedEventArgs e)
     {
-        if ((dirty || !File.Exists(System.IO.Path.Combine(dir, Export.HtmlFile))) && !Save()) return;
-        Process.Start(new ProcessStartInfo(System.IO.Path.Combine(dir, Export.HtmlFile)) { UseShellExecute = true });
+        // 記録中に落ちた記録では、session.json だけが新しい
+        var (html, json) = (System.IO.Path.Combine(dir, Export.HtmlFile), System.IO.Path.Combine(dir, SessionStore.FileName));
+        if ((dirty || !File.Exists(html) || File.GetLastWriteTimeUtc(html) < File.GetLastWriteTimeUtc(json)) && !Save()) return;
+        Process.Start(new ProcessStartInfo(html) { UseShellExecute = true });
     }
 
     /// <summary>「続けて記録」で閉じたか。開いた側が開始画面を続けて記録の状態で出す。</summary>
@@ -1271,6 +1345,7 @@ public partial class EditorWindow : Window
     {
         playTimer.Stop();
         Player.Close();
+        DeleteUnused();
         base.OnClosed(e);
     }
 }

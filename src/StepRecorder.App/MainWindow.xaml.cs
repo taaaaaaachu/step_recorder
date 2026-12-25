@@ -221,13 +221,23 @@ public partial class MainWindow : Window
             return;
         }
         if (!ReadSettings()) return;
+        if (settings.DefaultMode == RecordMode.Video && target.IsMinimized)
+        {
+            Fail("対象アプリのウィンドウが最小化されています。録画する大きさに戻してから始めてください");
+            return;
+        }
         Session? existing = null;
         if (appendDir != null && (existing = LoadForAppend(appendDir)) == null) return;
-        CloseBadge();
 
         var dir = appendDir ?? Path.Combine(settings.OutputDir, Settings.SessionFolderName(DateTimeOffset.Now, target.Name));
+        try { Directory.CreateDirectory(dir); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            Fail($"出力先にフォルダを作れませんでした: {ex.Message}");
+            return;
+        }
+        CloseBadge();
         EndAppend();
-        Directory.CreateDirectory(dir);
         var recordVideo = settings.DefaultMode == RecordMode.Video;
         var videosBefore = existing?.Videos.Count ?? 0;
         var log = Path.Combine(dir, "error.log");
@@ -238,7 +248,7 @@ public partial class MainWindow : Window
             var failed = File.Exists(log) && !loggedBefore;
             var kept = bar.Result is { HasContent: true };
             // 続けて記録では、新しく何も撮れなくても前の記録があるので、フォルダは消さずに編集画面に戻る
-            if (kept || existing != null) OpenEditor(bar.Result ?? SessionStore.Load(dir), dir);
+            if (kept || existing != null) OpenEditor(bar.Result ?? SessionStore.Load(dir), dir, bar.Unsaved);
             else
             {
                 if (!failed) try { Directory.Delete(dir, true); } catch (IOException) { } // 失敗したときは理由(error.log)を残す
@@ -276,7 +286,7 @@ public partial class MainWindow : Window
     Session? LoadForAppend(string dir)
     {
         try { return SessionStore.Load(dir); }
-        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or InvalidDataException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException)
         {
             EndAppend();
             Fail($"続けて記録する記録を開けませんでした: {ex.Message}");
@@ -307,7 +317,7 @@ public partial class MainWindow : Window
         progress.Show();
         Session session;
         try { session = await Task.Run(() => SessionStore.Load(dir)); }
-        catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or InvalidDataException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or InvalidDataException)
         {
             progress.Finish();
             Fail($"開けませんでした: {ex.Message}");
@@ -321,9 +331,9 @@ public partial class MainWindow : Window
         progress.Finish();
     }
 
-    void OpenEditor(Session session, string dir)
+    void OpenEditor(Session session, string dir, bool unsaved = false)
     {
-        var editor = new EditorWindow(session, dir, settings.GroupMode);
+        var editor = new EditorWindow(session, dir, settings.GroupMode, unsaved);
         editor.Closed += (_, _) =>
         {
             if (editor.ContinueRequested) BeginAppend(session.TargetName, dir);

@@ -35,9 +35,9 @@ sealed class RecorderEngine
     // ワーカー専用の状態
     ClickEvent? lastClick;
     Step? lastClickStep;
-    AutomationElement? typing;
-    long typingPressed; // typing の欄で打ち始めたときの Stopwatch の時刻
-    (AutomationElement? Element, bool Password) passwordField; // 1 打鍵ごとに UI Automation に問い合わせないよう、欄ごとに覚える
+    bool unsaved; // session.json にまだ書いていないステップか操作がある
+    readonly TypingTracker typing = new(f => Uia.Value(f.Element), () => Uia.Suggesting(GetForegroundWindow()));
+    readonly HiddenChars hidden = new();
     nint lastTargetRoot;
     readonly Timer flushTimer;
     (MouseStroke Stroke, VideoRecorder Recorder)? held; // ボタンを押している間の、押したときの操作と、それを残した動画
@@ -64,7 +64,7 @@ sealed class RecorderEngine
         set
         {
             paused = value;
-            if (value) Enqueue(Flush); // 止める前に打った分までで確定する(停止中に打った分を読まない)
+            if (value) Enqueue(FlushAndLeave); // 止める前に打った分までで確定する(停止中に打った分を読まない)
         }
     }
 
@@ -74,8 +74,8 @@ sealed class RecorderEngine
     /// <summary>動画のステップを録り始めた(true)・録り終えた(false)。ワーカースレッドから呼ばれる。</summary>
     public event Action<bool>? ClipChanged;
 
-    /// <summary>録画が途中で続けられなくなった。ワーカースレッドから呼ばれる。</summary>
-    public event Action? VideoFailed;
+    /// <summary>録画を始められなかったか、途中で続けられなくなった。渡すのは知らせる文言。ワーカースレッドから呼ばれる。</summary>
+    public event Action<string>? VideoFailed;
 
     /// <summary>existing を渡すと、その記録の続きとして末尾に足す(続けて記録)。番号は既存の続きになるのでファイル名はぶつからない。</summary>
     public RecorderEngine(CaptureTarget target, string dir, Settings settings, Session? existing = null)
@@ -92,7 +92,11 @@ sealed class RecorderEngine
         rec = new Recording(existing ?? new Session { CreatedAt = DateTimeOffset.Now, TargetName = target.Name, Evidence = target.CollectEvidence() });
         mouseProc = MouseProc;
         keyProc = KeyProc;
-        flushTimer = new Timer(_ => Enqueue(Flush));
+        flushTimer = new Timer(_ => Enqueue(() =>
+        {
+            Flush();
+            if (hidden.Any && FocusedInTarget(Volatile.Read(ref moves)) is { } f) unsaved |= hidden.Settle(f); // 手を止めたので、フォーカスは移り終わっている
+        }));
         worker = new Thread(Work) { IsBackground = true, Name = "recorder-worker" };
         worker.SetApartmentState(ApartmentState.STA); // WPF の画像処理用
         shooter = new Thread(() => { foreach (var shot in shots.GetConsumingEnumerable()) shot.RunSynchronously(); }) { IsBackground = true, Name = "recorder-shooter" };
@@ -126,13 +130,14 @@ sealed class RecorderEngine
         if (taken != null) AddShot(CaptureTrigger.Manual, taken, null);
     });
 
-    /// <summary>撮ったものと、撮ったときのウィンドウの情報(保存するころにはもう閉じていることがある)。</summary>
-    sealed record Taken(Shot Shot, WindowInfo Window);
+    /// <summary>撮ったものと、撮ったときのウィンドウの情報(保存するころにはもう閉じていることがある)と時刻(At は Stopwatch の時刻)。</summary>
+    sealed record Taken(Shot Shot, WindowInfo Window, DateTimeOffset Time, long At);
 
     Taken? Take(nint root)
     {
+        var (time, at) = (DateTimeOffset.Now, Stopwatch.GetTimestamp());
         var window = target.Describe(root);
-        return target.Capture(root, captureCursor) is { } shot ? new(shot, shot.Window == root ? window : target.Describe(shot.Window)) : null;
+        return target.Capture(root, captureCursor) is { } shot ? new(shot, shot.Window == root ? window : target.Describe(shot.Window), time, at) : null;
     }
 
     /// <summary>記録を止め、溜まった処理を終えてからセッションを返す。stage にはいま何をしているかを知らせる(ワーカースレッドからも呼ぶ)。</summary>
@@ -185,12 +190,13 @@ sealed class RecorderEngine
         clipping = false;
         try
         {
-            recorder.Stop(Log);
+            Finish(recorder);
             // ポスター(再生前に見せる画像)は動画の最初のフレーム
             BitmapSource poster = null!;
             SlowWait.Run("動画の最初のフレームの取り出し", () => poster = VideoClips.Frame(Path.Combine(dir, step.VideoFile!), TimeSpan.Zero), Log);
             WindowCapture.SavePng(poster, Path.Combine(dir, step.ImageFile));
             (step.ImageWidth, step.ImageHeight) = (poster.PixelWidth, poster.PixelHeight);
+            unsaved = true;
         }
         catch
         {
@@ -211,7 +217,13 @@ sealed class RecorderEngine
     /// <summary>録画を始める。音を録れなければ映像だけにし、理由を error.log に残す。</summary>
     VideoRecorder StartVideo(nint root, string file)
     {
-        var recorder = target.StartVideo(root, Path.Combine(dir, file), captureCursor, () => paused, fps);
+        VideoRecorder recorder;
+        try { recorder = target.StartVideo(root, Path.Combine(dir, file), captureCursor, () => paused, fps); }
+        catch
+        {
+            VideoFailed?.Invoke("録画を始められませんでした");
+            throw;
+        }
         if (recorder.AudioFailure is { } e) Log(new InvalidOperationException($"{file} の音を録れませんでした", e));
         recorder.Failure.ContinueWith(t => Enqueue(() => OnVideoFailed(recorder, t.Result)), TaskScheduler.Default);
         return recorder;
@@ -223,8 +235,16 @@ sealed class RecorderEngine
         var isClip = clip?.Recorder == recorder;
         if (!isClip && full != recorder) return; // もう止めた
         Log(new InvalidOperationException("録画が途中で止まりました", e));
-        VideoFailed?.Invoke();
+        VideoFailed?.Invoke("録画が途中で止まりました");
         if (isClip) StopClip();
+        else StopFullVideo();
+    }
+
+    /// <summary>録画を止める。途中で失敗していても、そこまでの動画を書けていれば使う。</summary>
+    void Finish(VideoRecorder recorder)
+    {
+        try { recorder.Stop(Log); }
+        catch (Exception e) when (recorder.HasVideo) { Log(e); }
     }
 
     void Log(Exception e) => Log(e.ToString());
@@ -233,7 +253,9 @@ sealed class RecorderEngine
 
     void Log(string text)
     {
-        lock (logging) File.AppendAllText(Path.Combine(dir, "error.log"), $"{DateTimeOffset.Now:O} {text}\n");
+        // 空きが無い・保存先が外れたなどで書けなくても、記録は止めない
+        try { lock (logging) File.AppendAllText(Path.Combine(dir, "error.log"), $"{DateTimeOffset.Now:O} {text}\n"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
     void StopVideos()
@@ -246,8 +268,17 @@ sealed class RecorderEngine
     {
         if (full is not { } recorder) return;
         full = null;
-        recorder.Stop(Log);
-        rec.Session.Videos.Add(fullVideo!); // 書き終えられたときだけ記録に載せる
+        try
+        {
+            Finish(recorder);
+            rec.Session.Videos.Add(fullVideo!); // 書き終えられたときだけ記録に載せる
+        }
+        catch
+        {
+            foreach (var s in rec.Session.Steps.Where(s => s.TimelineVideo == fullVideo!.File)) (s.VideoTime, s.TimelineVideo) = (null, null);
+            throw;
+        }
+        finally { unsaved = true; }
     }
 
     void Enqueue(Action a)
@@ -261,7 +292,20 @@ sealed class RecorderEngine
         {
             try { a(); }
             catch (Exception e) { Log(e); }
+            if (!unsaved || queue.Count > 0) continue;
+            try { SaveProgress(); }
+            catch (Exception e) { Log(e); }
         }
+    }
+
+    /// <summary>止める前に落ちても開けるように、ここまでの記録を書く。録っている途中の動画のステップは、まだファイルが無いので除く。</summary>
+    void SaveProgress()
+    {
+        unsaved = false;
+        var s = rec.Session;
+        var steps = s.Steps.Where(st => st != clip?.Step).ToList();
+        if (steps.Count > 0 || s.Videos.Count > 0)
+            SessionStore.Save(new Session { CreatedAt = s.CreatedAt, TargetName = s.TargetName, Evidence = s.Evidence, Steps = steps, Videos = s.Videos }, dir);
     }
 
     // ---- フックスレッド ----
@@ -310,7 +354,7 @@ sealed class RecorderEngine
                         var at = DateTimeOffset.Now;
                         Enqueue(() =>
                         {
-                            Flush();
+                            FlushAndLeave();
                             RecordMouse(info.pt, side, pressed);
                             AddOperation(new Operation { Kind = OperationKind.KeyPress, Keys = name, Time = at }, pressed);
                         });
@@ -337,12 +381,18 @@ sealed class RecorderEngine
     {
         var shoots = Mode != RecordMode.Manual;
         Task<Taken?>? shot = null;
+        // 部品も押した直後に調べる。順番を待つと、クリックで閉じたダイアログの下の部品を取ってしまう
+        var element = shoots ? Task.Run(() => Uia.Info(Uia.FromPoint(ev.ScreenPoint.X, ev.ScreenPoint.Y))) : null;
+        Interlocked.Increment(ref moves);
         if (shoots && !clipping) shots.Add(shot = new(() => Take(root)));
         Enqueue(() =>
         {
             Flush();
+            hidden.Discard();
+            typing.Leave(pressed, f => Uia.Info(f.Element)?.Rect is { } r
+                && ev.ScreenPoint.X >= r.X && ev.ScreenPoint.X < r.X + r.Width && ev.ScreenPoint.Y >= r.Y && ev.ScreenPoint.Y < r.Y + r.Height);
             held = RecordMouse(new() { X = ev.ScreenPoint.X, Y = ev.ScreenPoint.Y }, action, pressed);
-            if (shoots) OnClick(root, ev, pressed, shot);
+            if (shoots) OnClick(root, ev, pressed, shot, element!.GetAwaiter().GetResult());
         });
     }
 
@@ -358,32 +408,42 @@ sealed class RecorderEngine
             {
                 bool ctrl = KeyDown(VK_CONTROL), alt = KeyDown(VK_MENU), shift = KeyDown(VK_SHIFT), win = KeyDown(VK_LWIN) || KeyDown(VK_RWIN);
                 var time = DateTimeOffset.Now;
-                var pressed = Stopwatch.GetTimestamp(); // 動画上の時刻は、ワーカーで処理するまでの遅れを引いて求める
-                Enqueue(() => OnKey(fg, vk, ctrl, alt, shift, win, time, pressed, packet));
+                var pressed = Stopwatch.GetTimestamp(); // 動画上の時刻に直すため
+                var moved = vk is 0x09 or 0x0D ? Interlocked.Increment(ref moves) : Volatile.Read(ref moves); // Tab・Enter
+                // 打った欄は押した直後に調べる。順番を待つと次の欄へ移っていて、パスワードを伏せ損なう
+                var field = ctrl || alt || win ? null : Task.Run(() => FocusedInTarget(moved));
+                Enqueue(() => OnKey(fg, vk, ctrl, alt, shift, win, time, pressed, packet, field?.GetAwaiter().GetResult(), moved));
             }
         }
         return CallNextHookEx(0, n, w, l);
     }
 
+    int moves; // 欄を移りうる操作(Tab・Enter・クリック)の数
+
+    /// <summary>対象の中でフォーカスのある欄。対象の外へ移っていれば null。moved(打ったときの moves)のあとに欄を移りうる操作があれば、打った欄か分からないので null。</summary>
+    FocusedField? FocusedInTarget(int moved) =>
+        Volatile.Read(ref moves) == moved && Uia.Focused() is { } f && target.OwnsKey(GetForegroundWindow()) && Volatile.Read(ref moves) == moved ? f : null;
+
     // ---- ワーカースレッド ----
 
-    void OnClick(nint root, ClickEvent ev, long pressed, Task<Taken?>? shot)
+    void OnClick(nint root, ClickEvent ev, long pressed, Task<Taken?>? shot, ElementInfo? element)
     {
-        if (clip != null)
-        {
-            // 動画を録っている間は撮らず、操作だけを動画のステップに足す(動画には強調枠を付けないので位置は持たない)
-            var el = Uia.Info(Uia.FromPoint(ev.ScreenPoint.X, ev.ScreenPoint.Y), default);
-            AddOperation(new Operation { Kind = OperationKind.Click, Time = ev.Time, Button = ev.Button, Element = el == null ? null : el with { Rect = null } }, pressed);
-            return;
-        }
         if (lastClickStep != null && ClickRules.IsDoubleClick(lastClick, ev, (int)GetDoubleClickTime(),
                 GetSystemMetrics(SM_CXDOUBLECLK), GetSystemMetrics(SM_CYDOUBLECLK)))
         {
-            // 2回目の押下は新しいステップにせず、直前のクリックをダブルクリックにする
+            // 2回目の押下は新しいステップ(動画なら新しい操作)にせず、直前のクリックをダブルクリックにする
             var op = lastClickStep.Operations.LastOrDefault(o => o.Kind == OperationKind.Click);
             if (op != null) op.DoubleClick = true;
             lastClickStep.Description = Describer.Describe(lastClickStep.Operations);
             lastClick = null;
+            unsaved = true;
+            return;
+        }
+        if (clip is var (_, clipStep))
+        {
+            // 動画を録っている間は撮らず、操作だけを動画のステップに足す(動画には強調枠を付けないので位置は持たない)
+            AddOperation(new Operation { Kind = OperationKind.Click, Time = ev.Time, Button = ev.Button, Element = element == null ? null : element with { Rect = null } }, pressed);
+            (lastClickStep, lastClick) = (clipStep, ev);
             return;
         }
         // 録画ボタンの動画を止めている間に押したものは撮り始めていないので、ここで撮る
@@ -395,52 +455,52 @@ sealed class RecorderEngine
             Time = ev.Time,
             Button = ev.Button,
             Point = new(ev.ScreenPoint.X - b.Left, ev.ScreenPoint.Y - b.Top),
-            Element = Uia.Info(Uia.FromPoint(ev.ScreenPoint.X, ev.ScreenPoint.Y), b),
+            Element = element == null ? null : Uia.InImage(element, b),
         };
         lastClickStep = AddShot(CaptureTrigger.Click, taken, click);
         lastClick = ev;
     }
 
-    void OnKey(nint fg, int vk, bool ctrl, bool alt, bool shift, bool win, DateTimeOffset time, long pressed, char? packet)
+    void OnKey(nint fg, int vk, bool ctrl, bool alt, bool shift, bool win, DateTimeOffset time, long pressed, char? packet, FocusedField? field, int moved)
     {
         var mods = (ctrl ? HotkeyModifiers.Ctrl : 0) | (alt ? HotkeyModifiers.Alt : 0) | (shift ? HotkeyModifiers.Shift : 0) | (win ? HotkeyModifiers.Win : 0);
         if (ownHotkeys.Contains((mods, vk))) return;
         var (kind, name) = KeyClassifier.Classify(vk, ctrl, alt, shift, win, ImeOpen(fg));
+        FocusedField? now = null;
         if (kind == KeyKind.Shortcut)
         {
             Flush();
+            typing.Pass(field, vk, pressed);
+            if (vk == 0x09) hidden.Discard(); // Tab
             AddOperation(new Operation { Kind = OperationKind.KeyPress, Keys = name, Time = time }, pressed);
         }
         else if (kind == KeyKind.Typing)
         {
-            if (typing == null)
-            {
-                if (!target.OwnsKey(GetForegroundWindow())) return; // 処理するまでに対象の外へ移っていたら、そこの欄は読まない
-                typing = Uia.Focused();
-                typingPressed = pressed;
-            }
+            now = FocusedInTarget(moved);
+            if (field != null && !typing.IsLeaving(field, pressed)) unsaved |= hidden.Settle(field);
+            AddInput(typing.Type(field, now, pressed));
             flushTimer.Change(1500, Timeout.Infinite); // 入力が止まったら確定させる
         }
-        RecordKey(fg, vk, ctrl, alt, shift, win, pressed, packet);
+        RecordKey(fg, vk, ctrl, alt, shift, win, pressed, packet, FocusedField.Hides(field, now),
+            field is { Password: false } && (now == null || typing.IsLeaving(field, pressed) && !FocusedField.Hides(field, now)) ? field : null);
     }
 
     /// <summary>
     /// 録画している間に押したキーを、動画に重ねるために動画上の時刻と一緒に残す(録画ボタンの動画はそのステップに、全編は記録に)。
-    /// パスワード欄で打った文字は伏せる。
+    /// パスワード欄で打った文字(hide)は伏せる。どの欄に入ったか確かでない文字も、doubtful の欄に入ったと分かるまでは伏せる。
     /// </summary>
-    void RecordKey(nint fg, int vk, bool ctrl, bool alt, bool shift, bool win, long pressed, char? packet)
+    void RecordKey(nint fg, int vk, bool ctrl, bool alt, bool shift, bool win, long pressed, char? packet, bool hide, FocusedField? doubtful)
     {
         var recorder = clip?.Recorder ?? full;
         if (recorder == null || KeyLabel.Of(vk, ctrl, alt, shift, win, packet ?? TypedChar(vk, shift, fg)) is not { } label) return;
-        var text = label.Text;
-        if (label.IsChar && typing is { } field)
-        {
-            if (!ReferenceEquals(passwordField.Element, field)) passwordField = (field, Uia.IsPassword(field));
-            if (passwordField.Password) text = "●";
-        }
-        var at = recorder.CurrentTime - Stopwatch.GetElapsedTime(pressed);
+        var text = label.IsChar && (hide || doubtful != null) ? "●" : label.Text;
         var keys = clip is var (_, step) ? step.Keys ??= [] : fullVideo!.Keys ??= [];
-        keys.Add(new KeyStroke(at < TimeSpan.Zero ? TimeSpan.Zero : at, text, label.IsChar));
+        if (label.IsChar && doubtful != null)
+        {
+            var i = keys.Count;
+            hidden.Add(doubtful, () => keys[i] = keys[i] with { Text = label.Text });
+        }
+        keys.Add(new KeyStroke(recorder.TimeAt(pressed), text, label.IsChar));
     }
 
     /// <summary>
@@ -451,9 +511,8 @@ sealed class RecorderEngine
     {
         var recorder = clip?.Recorder ?? full;
         if (recorder?.ToVideo(point) is not { } p) return null;
-        var at = recorder.CurrentTime - Stopwatch.GetElapsedTime(pressed);
         var list = clip is var (_, step) ? step.Mouse ??= [] : fullVideo!.Mouse ??= [];
-        var stroke = new MouseStroke(at < TimeSpan.Zero ? TimeSpan.Zero : at, p.X, p.Y, action);
+        var stroke = new MouseStroke(recorder.TimeAt(pressed), p.X, p.Y, action);
         list.Add(stroke);
         return (stroke, recorder);
     }
@@ -465,30 +524,32 @@ sealed class RecorderEngine
         if (up) held = null;
         if (recorder != (clip?.Recorder ?? full) || recorder.ToVideo(point) is not { } p) return; // 押したときの動画をもう録っていない
         if (stroke.Drag == null && (up || Math.Abs(p.X - stroke.X) <= DragThreshold && Math.Abs(p.Y - stroke.Y) <= DragThreshold)) return;
-        (stroke.Drag ??= []).Add(new MousePoint(recorder.CurrentTime - Stopwatch.GetElapsedTime(at), p.X, p.Y));
+        (stroke.Drag ??= []).Add(new MousePoint(recorder.TimeAt(at), p.X, p.Y));
     }
 
     /// <summary>入力中の欄の値を読み、入力操作として記録する。同じ欄への続きの入力は Recording が1つにまとめる。</summary>
-    void Flush()
+    void Flush() => AddInput(typing.Flush());
+
+    /// <summary>入力を確定させ、次に打つのは別の欄かもしれないことにする。</summary>
+    void FlushAndLeave()
     {
-        if (typing is not { } e) return;
-        typing = null;
-        var v = Uia.Value(e);
-        if (v != null)
-            AddOperation(new Operation { Kind = OperationKind.TextInput, Time = DateTimeOffset.Now, Element = Uia.Info(e, default), Text = v }, typingPressed);
+        Flush();
+        typing.Leave(Stopwatch.GetTimestamp());
     }
 
-    /// <summary>直近のステップに操作を足す。録画ボタンの動画の間なら、押した時刻(pressed)の動画上の時刻も持たせる(処理するまでの遅れを引く)。</summary>
+    void AddInput(TypedInput? input)
+    {
+        if (input is not var (field, value, pressed)) return;
+        var element = Uia.Info(field.Element) is { } info ? info with { Rect = null } : null;
+        AddOperation(new Operation { Kind = OperationKind.TextInput, Time = DateTimeOffset.Now, Element = element, Text = value }, pressed);
+    }
+
+    /// <summary>直近のステップに操作を足す。録画ボタンの動画の間なら、押した時刻(pressed)の動画上の時刻も持たせる。</summary>
     void AddOperation(Operation op, long pressed)
     {
-        if (clip is var (recorder, _))
-        {
-            var at = recorder.CurrentTime - Stopwatch.GetElapsedTime(pressed);
-            op.VideoTime = at < TimeSpan.Zero ? TimeSpan.Zero : at;
-        }
-        rec.AddOperation(op);
+        if (clip is var (recorder, _)) op.VideoTime = recorder.TimeAt(pressed);
+        unsaved |= rec.AddOperation(op);
     }
-
 
     Step AddShot(CaptureTrigger trigger, Taken taken, Operation? op)
     {
@@ -497,9 +558,10 @@ sealed class RecorderEngine
         var file = rec.NextImageFile;
         WindowCapture.SavePng(shot.Image, Path.Combine(dir, file));
         var step = rec.AddStep(trigger, taken.Window, file,
-            shot.Image.PixelWidth, shot.Image.PixelHeight, DateTimeOffset.Now, op);
+            shot.Image.PixelWidth, shot.Image.PixelHeight, taken.Time, op);
         step.Crop = shot.Crop; // 画像はアプリ全体。ダイアログなどを操作したときは、そのウィンドウだけが見えるようにトリミングしておく
-        (step.VideoTime, step.TimelineVideo) = (full?.CurrentTime, fullVideo?.File); // 録画モードなら、編集画面のタイムラインに目盛りを付ける
+        if (full != null) (step.VideoTime, step.TimelineVideo) = (full.TimeAt(taken.At), fullVideo!.File); // 録画モードなら、編集画面のタイムラインに目盛りを付ける
+        unsaved = true;
         StepCountChanged?.Invoke(rec.Session.Steps.Count);
         return step;
     }

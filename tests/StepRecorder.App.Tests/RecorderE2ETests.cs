@@ -230,6 +230,60 @@ public sealed class RecorderE2ETests : IDisposable
         Assert.Equal(first.CreatedAt, session.CreatedAt); // 記録の情報は最初のまま
     }
 
+    /// <summary>止める前に落ちても、撮れた分は開ける。</summary>
+    [DesktopFact]
+    public void 止める前でも_撮れた分は保存してある()
+    {
+        target = Open(SampleExe);
+        var engine = new RecorderEngine(new AppTarget(target), dir, new Settings { DefaultMode = RecordMode.Video });
+        engine.Start();
+        Wait(800);
+        engine.CaptureManual();
+        Assert.True(Until(() => File.Exists(Path.Combine(dir, SessionStore.FileName))), "記録中に session.json が書かれない");
+        var saved = SessionStore.Load(dir);
+        Assert.Equal("images/0001.png", Assert.Single(saved.Steps).ImageFile);
+        Assert.Empty(saved.Videos); // 全編はまだ書き終えていない
+        Assert.Single(Stop(engine).Videos);
+    }
+
+    /// <summary>保存先に書けなくなっても(空きが無い・外れたなど)、アプリごと落ちない。</summary>
+    [DesktopFact]
+    public void 保存先に書けなくなっても落ちない()
+    {
+        target = Open(SampleExe);
+        var file = dir + ".txt";
+        File.WriteAllText(file, ""); // フォルダの代わりにファイルがあるので、画像も error.log も書けない
+        try
+        {
+            var engine = new RecorderEngine(new AppTarget(target), file, new Settings { DefaultMode = RecordMode.Click });
+            engine.Start();
+            engine.CaptureManual();
+            Wait(500);
+            Assert.Empty(engine.Stop().Steps);
+        }
+        finally { File.Delete(file); }
+    }
+
+    /// <summary>録画の大きさは始めたときのウィンドウで決まるので、最小化したままでは録れない。</summary>
+    [DesktopFact]
+    public void 最小化したアプリは録画を始めずに知らせる()
+    {
+        target = Open(SampleExe);
+        ShowWindow(target.MainWindowHandle, 7 /*SW_SHOWMINNOACTIVE*/);
+        Assert.True(Until(() => Native.IsIconic(target.MainWindowHandle)));
+        var app = new AppTarget(target);
+        Assert.True(app.IsAvailable && app.IsMinimized);
+        var engine = new RecorderEngine(app, dir, new Settings { DefaultMode = RecordMode.Video });
+        string? told = null;
+        engine.VideoFailed += m => told = m;
+        engine.Start();
+        Assert.True(Until(() => told != null));
+        Assert.Equal("録画を始められませんでした", told);
+        Assert.Empty(engine.Stop().Videos);
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool ShowWindow(nint window, int show);
+
     [DesktopFact]
     public void 始めてすぐ止めても失敗にしない()
     {

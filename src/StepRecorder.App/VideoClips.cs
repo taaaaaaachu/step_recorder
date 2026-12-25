@@ -83,10 +83,12 @@ static class VideoClips
         var clicks = new MouseBurner(mouse ?? []);
         using var reader = Reader.Open(video);
         var stop = end ?? reader.Duration;
-        var enc = new GifBitmapEncoder();
         // 速ければコマを間引く。遅ければ同じ絵を並べずに 1 コマの表示時間(1/100 秒単位)を延ばす
         var delay = (int)Math.Round(100.0 / Math.Min(GifFps, fps) / Math.Min(speed, 1));
         var step = TimeSpan.FromSeconds(delay / 100.0 * speed);
+        Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
+        using var file = File.Create(dst);
+        var gif = new GifWriter(file, delay);
         for (var at = TimeSpan.Zero; start + at < stop; at += step)
         {
             progress?.Invoke(at / (stop - start));
@@ -105,12 +107,9 @@ static class VideoClips
                 burner.Apply(bgra, w, h, start + at);
                 f = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgr32, null, bgra, w * 4);
             }
-            enc.Frames.Add(BitmapFrame.Create(f));
+            gif.Add(f);
         }
-        using var ms = new MemoryStream();
-        enc.Save(ms);
-        Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
-        File.WriteAllBytes(dst, Animate(ms.ToArray(), delay));
+        gif.Finish();
     }
 
     /// <summary>
@@ -133,40 +132,50 @@ static class VideoClips
         crop is { } c ? new CroppedBitmap(f, new Int32Rect(c.X, c.Y, Math.Min(c.Width, f.PixelWidth - c.X), Math.Min(c.Height, f.PixelHeight - c.Y))) : f;
 
     /// <summary>
-    /// GifBitmapEncoder は表示時間も繰り返しの指定も書けない(メタデータを渡しても無視される)ので、
-    /// 書き出した GIF のブロックをたどって、先頭に繰り返し(NETSCAPE2.0)を、各画像の前に表示時間(1/100 秒単位)を入れる。
+    /// 繰り返し再生する GIF を 1 コマずつ書く(長い動画でも、コマをメモリに溜めない)。
+    /// GifBitmapEncoder は表示時間も繰り返しの指定も書けない(メタデータを渡しても無視される)ので、1 コマの GIF を作らせて、
+    /// 先頭に繰り返し(NETSCAPE2.0)を、各画像の前に表示時間(delay。1/100 秒単位)を入れてつなぐ。
     /// </summary>
-    internal static byte[] Animate(byte[] gif, int delay)
+    sealed class GifWriter(Stream output, int delay)
     {
-        var flags = gif[10];
-        var at = 13 + ((flags & 0x80) != 0 ? 3 << ((flags & 7) + 1) : 0); // ヘッダ + 論理画面記述子 + グローバルカラーテーブル
-        var output = new List<byte>(gif.Length + 1024);
-        output.AddRange(gif[..at]);
-        output.AddRange([0x21, 0xFF, 0x0B, .."NETSCAPE2.0"u8, 0x03, 0x01, 0x00, 0x00, 0x00]);
-        while (at < gif.Length)
+        bool started;
+
+        public void Add(BitmapSource frame)
         {
-            var start = at;
-            switch (gif[at])
+            var enc = new GifBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(frame));
+            using var ms = new MemoryStream();
+            enc.Save(ms);
+            var gif = ms.ToArray();
+
+            var flags = gif[10];
+            var at = 13 + ((flags & 0x80) != 0 ? 3 << ((flags & 7) + 1) : 0); // ヘッダ + 論理画面記述子 + グローバルカラーテーブル
+            var colors = gif[13..at];
+            if (!started)
             {
-                case 0x21: // 拡張ブロック。既にある表示時間の指定(F9)は捨てて入れ直す
-                    var label = gif[at + 1];
-                    at = SkipSubBlocks(gif, at + 2);
-                    if (label != 0xF9) output.AddRange(gif[start..at]);
-                    break;
-                case 0x2C: // 画像
-                    var local = gif[at + 9];
-                    at += 10 + ((local & 0x80) != 0 ? 3 << ((local & 7) + 1) : 0) + 1; // 画像記述子 + ローカルカラーテーブル + LZW の最小符号長
-                    at = SkipSubBlocks(gif, at);
-                    output.AddRange([0x21, 0xF9, 0x04, 0x00, (byte)delay, (byte)(delay >> 8), 0x00, 0x00]);
-                    output.AddRange(gif[start..at]);
-                    break;
-                default: // 0x3B(終わり)
-                    output.AddRange(gif[at..]);
-                    at = gif.Length;
-                    break;
+                started = true;
+                output.Write([.. gif[..10], (byte)(flags & 0x7F), .. gif[11..13]]); // 色はコマごとに持たせるので、グローバルカラーテーブルは無しにする
+                output.Write([0x21, 0xFF, 0x0B, .. "NETSCAPE2.0"u8, 0x03, 0x01, 0x00, 0x00, 0x00]);
             }
+            while (gif[at] == 0x21) at = SkipSubBlocks(gif, at + 2); // 拡張ブロックは捨てる
+            var local = gif[at + 9];
+            var end = SkipSubBlocks(gif, at + 10 + ((local & 0x80) != 0 ? 3 << ((local & 7) + 1) : 0) + 1); // 画像記述子 + ローカルカラーテーブル + LZW の最小符号長
+            output.Write([0x21, 0xF9, 0x04, 0x00, (byte)delay, (byte)(delay >> 8), 0x00, 0x00]);
+            output.Write(gif.AsSpan(at, 9));
+            if ((local & 0x80) == 0)
+            {
+                output.WriteByte((byte)(local & 0x40 | 0x80 | flags & 7));
+                output.Write(colors);
+                output.Write(gif.AsSpan((at + 10)..end));
+            }
+            else output.Write(gif.AsSpan((at + 9)..end));
         }
-        return [.. output];
+
+        public void Finish()
+        {
+            if (!started) throw new InvalidOperationException("GIF にするコマが無い");
+            output.WriteByte(0x3B);
+        }
     }
 
     static int SkipSubBlocks(byte[] gif, int at)

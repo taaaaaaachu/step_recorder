@@ -88,18 +88,6 @@ public sealed class StartSettingsTests : IDisposable
         finally { Close(app); }
     }
 
-    static void Choose(nint main, string combo, string item)
-    {
-        var box = Find(main, combo);
-        ((ExpandCollapsePattern)box.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Expand();
-        Wait(300);
-        ((SelectionItemPattern)box.FindFirst(TreeScope.Descendants, new AndCondition(
-            new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
-            new PropertyCondition(AutomationElement.NameProperty, item))).GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
-        ((ExpandCollapsePattern)box.GetCurrentPattern(ExpandCollapsePattern.Pattern)).Collapse();
-        Wait(300);
-    }
-
     [DesktopFact]
     public void 設定は記録を始めずに閉じても残る()
     {

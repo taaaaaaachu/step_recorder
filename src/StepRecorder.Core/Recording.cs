@@ -18,7 +18,8 @@ public sealed class Recording(Session session)
         {
             var n = 1;
             string Name() => n == 1 ? "video.mp4" : $"video-{n}.mp4";
-            while (Session.FullVideo(Name()) != null) n++;
+            // 途中で落ちて全編の動画が載っていない記録でも、その時刻を持つステップがあれば避ける
+            while (Session.FullVideo(Name()) != null || Session.Steps.Any(s => s.TimelineVideo == Name())) n++;
             return Name();
         }
     }
@@ -100,6 +101,11 @@ public sealed class Recording(Session session)
         step.Description = Describer.Describe(step.Operations);
     }
 
-    static bool SameElement(ElementInfo? a, ElementInfo? b) =>
-        a != null && b != null && a.Name == b.Name && a.AutomationId == b.AutomationId && a.ControlType == b.ControlType;
+    /// <summary>同じ欄か。表の各行の欄のように名前が同じこともあるので、RuntimeId があればそれで見分ける。</summary>
+    static bool SameElement(ElementInfo? a, ElementInfo? b)
+    {
+        if (a == null || b == null) return false;
+        if (a.RuntimeId != "" && b.RuntimeId != "") return a.RuntimeId == b.RuntimeId;
+        return a.Name == b.Name && a.AutomationId == b.AutomationId && a.ControlType == b.ControlType && (a.Name != "" || a.AutomationId != "");
+    }
 }

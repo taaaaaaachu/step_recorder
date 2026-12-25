@@ -53,6 +53,58 @@ public class SessionTests
         Assert.Equal("video-2.mp4", rec.NextFullVideoFile);
         rec.Session.Videos.Add(new() { File = "video-2.mp4" });
         Assert.Equal("video-3.mp4", rec.NextFullVideoFile);
+        rec.Session.Steps.Add(new() { VideoTime = TimeSpan.Zero, TimelineVideo = "video-3.mp4" }); // 録っている途中で落ちて、動画は載らなかった
+        Assert.Equal("video-4.mp4", rec.NextFullVideoFile);
+    }
+
+    [Theory]
+    [InlineData("images/0001.png", true)]
+    [InlineData("images/../video.mp4", true)]
+    [InlineData("../other/0001.png", false)]
+    [InlineData("images/../../x.png", false)]
+    [InlineData(@"C:\Windows\win.ini", false)]
+    [InlineData(@"\\server\share\x.png", false)]
+    [InlineData("//server/share/x.png", false)]
+    [InlineData("images/a.png:stream", false)]
+    public void 記録フォルダの外を指す記録は開かない(string file, bool ok)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sr-test-" + Guid.NewGuid());
+        try
+        {
+            foreach (var s in new Session[] { new() { Steps = [new() { ImageFile = file }] }, new() { Steps = [new() { VideoFile = file }] }, new() { Videos = [new() { File = file }] } })
+            {
+                SessionStore.Save(s, dir);
+                if (ok) SessionStore.Load(dir);
+                else Assert.Throws<InvalidDataException>(() => SessionStore.Load(dir));
+            }
+        }
+        finally { Directory.Delete(dir, true); }
+    }
+
+    [Fact]
+    public void ドライブ直下の記録も開ける()
+    {
+        var root = Path.GetPathRoot(Path.GetTempPath())!;
+        Assert.True(SessionStore.IsInside(root, "images/0001.png"));
+        Assert.True(SessionStore.IsInside(Path.GetTempPath(), "images/0001.png")); // 末尾に区切りのあるフォルダ
+    }
+
+    [Fact]
+    public void 名前の無い別々の欄への入力は_1つにまとめない()
+    {
+        var rec = new Recording(new Session());
+        rec.AddStep(CaptureTrigger.Manual, new("画面", "W", "Demo"), "images/0001.png", 100, 100, DateTimeOffset.Now);
+        void Type(string id, string text) => rec.AddOperation(new() { Kind = OperationKind.TextInput, Text = text, Element = new("", "Edit", "", null) { RuntimeId = id } });
+        Type("1.1", "a");
+        Type("1.1", "ab");
+        Type("1.2", "c");
+        Type("", "d"); // 識別子が取れなければ、同じ欄とは言えない
+        Type("", "e");
+        // 表の各行のように、名前が同じでも別の欄
+        rec.AddOperation(new() { Kind = OperationKind.TextInput, Text = "10", Element = new("数量", "Edit", "", null) { RuntimeId = "2.1" } });
+        rec.AddOperation(new() { Kind = OperationKind.TextInput, Text = "20", Element = new("数量", "Edit", "", null) { RuntimeId = "2.2" } });
+        Assert.Equal(["ab", "c", "d", "e", "10", "20"], rec.Session.Steps[0].Operations.Select(o => o.Text));
+        Assert.DoesNotContain("untimeId", JsonSerializer.Serialize(rec.Session, SessionStore.Options));
     }
 
     [Fact]

@@ -253,6 +253,180 @@ public sealed class EditorSmokeTests : IDisposable
         Assert.True(Until(() => WindowOfScroller()?.StartsWith("step_recorder 編集") == true), "表示欄が戻らない");
     }
 
+    /// <summary>保存で画像を消すと、そのあと元に戻したステップの画像が無くなる。</summary>
+    [DesktopFact]
+    public void 保存したあとに元に戻しても_消したステップの画像がある()
+    {
+        var rec = new Recording(new Session { TargetName = "Demo", CreatedAt = DateTimeOffset.Now });
+        for (var i = 0; i < 3; i++)
+        {
+            var file = rec.NextImageFile;
+            WindowCapture.SavePng(Solid(200, 100, Colors.SteelBlue), Path.Combine(dir, file));
+            rec.AddStep(CaptureTrigger.Manual, new("画面", "W", "Demo"), file, 200, 100, DateTimeOffset.Now);
+        }
+        SessionStore.Save(rec.Session, dir);
+        app = Open(AppExe, $"\"{dir}\"");
+        var editor = app.MainWindowHandle;
+        void Press(string name)
+        {
+            ((InvokePattern)Find(editor, new PropertyCondition(AutomationElement.NameProperty, name)).GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+            Wait(300);
+        }
+        bool Exists(int n) => File.Exists(Path.Combine(dir, "images", $"{n:D4}.png"));
+
+        Press("削除");
+        Press("削除");
+        Press("保存");
+        Assert.Single(SessionStore.Load(dir).Steps);
+        Assert.True(Exists(1) && Exists(2));
+        Press("元に戻す"); // 2 枚目が戻る
+        Press("保存");
+        Assert.Equal([2, 3], SessionStore.Load(dir).Steps.Select(s => s.Id));
+        app.CloseMainWindow();
+        Assert.True(Until(() => !Exists(1)), "閉じても使わない画像が残る");
+        Assert.True(Exists(2) && Exists(3));
+    }
+
+    /// <summary>メッセージボックスのボタン(「はい(Y)」など)を押す。</summary>
+    void Answer(string button)
+    {
+        AutomationElement? b = null;
+        Assert.True(Until(() => (b = AutomationElement.RootElement.FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(AutomationElement.ProcessIdProperty, app!.Id), new PropertyCondition(AutomationElement.ClassNameProperty, "Button"),
+            new PropertyCondition(AutomationElement.NameProperty, button)))) != null), $"「{button}」のある知らせが出ない");
+        Wait(500); // 見張り(DialogWatch)が文言を読み終えてから閉じる
+        ((InvokePattern)b!.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        Wait(300);
+    }
+
+    [DesktopFact]
+    public void 欄にいるまま保存して書き続けた分も_閉じるときに保存を確かめる()
+    {
+        var rec = new Recording(new Session { TargetName = "Demo", CreatedAt = DateTimeOffset.Now });
+        WindowCapture.SavePng(Solid(200, 100, Colors.SteelBlue), Path.Combine(dir, rec.NextImageFile));
+        rec.AddStep(CaptureTrigger.Manual, new("画面", "W", "Demo"), rec.NextImageFile, 200, 100, DateTimeOffset.Now);
+        SessionStore.Save(rec.Session, dir);
+        app = Open(AppExe, $"\"{dir}\"");
+        var editor = app.MainWindowHandle;
+        void Type(string text) { ((ValuePattern)Find(editor, "Description").GetCurrentPattern(ValuePattern.Pattern)).SetValue(text); Wait(200); }
+
+        Type("前半");
+        ((InvokePattern)Find(editor, "SaveButton").GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        Assert.True(Until(() => SessionStore.Load(dir).Steps[0].Description == "前半"));
+        Type("前半と後半");
+        expectedDialogs = ["変更を保存しますか"];
+        app.CloseMainWindow();
+        Answer("はい(Y)");
+        Assert.True(Until(() => SessionStore.Load(dir).Steps[0].Description == "前半と後半"), "続きが保存されない");
+    }
+
+    /// <summary>session.json は書けて HTML で失敗したら、session.json の使うファイルを消してはいけない。</summary>
+    [DesktopFact]
+    public void 保存が途中で失敗しても_記録が使う画像は消さない()
+    {
+        var rec = new Recording(new Session { TargetName = "Demo", CreatedAt = DateTimeOffset.Now });
+        for (var i = 0; i < 2; i++)
+        {
+            var file = rec.NextImageFile;
+            WindowCapture.SavePng(Solid(200, 100, Colors.SteelBlue), Path.Combine(dir, file));
+            rec.AddStep(CaptureTrigger.Manual, new("画面", "W", "Demo"), file, 200, 100, DateTimeOffset.Now);
+        }
+        SessionStore.Save(rec.Session, dir);
+        app = Open(AppExe, $"\"{dir}\"");
+        var editor = app.MainWindowHandle;
+        void Press(string name) => ((InvokePattern)Find(editor, new PropertyCondition(AutomationElement.NameProperty, name)).GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+
+        Press("削除");
+        Press("保存");
+        Assert.True(Until(() => SessionStore.Load(dir).Steps.Count == 1));
+        Wait(300);
+        var html = Path.Combine(dir, Export.HtmlFile);
+        File.SetAttributes(html, FileAttributes.ReadOnly);
+        try
+        {
+            Press("元に戻す");
+            expectedDialogs = ["保存できませんでした", "変更を保存しますか"];
+            _ = Task.Run(() => { try { Press("保存"); } catch (Exception) { } }); // 知らせが閉じるまで返らないことがある
+            Answer("OK");
+            app.CloseMainWindow();
+            Answer("いいえ(N)");
+            Wait(500);
+        }
+        finally { File.SetAttributes(html, FileAttributes.Normal); }
+        Assert.All(SessionStore.Load(dir).Steps, s => Assert.True(File.Exists(Path.Combine(dir, s.ImageFile)), $"{s.ImageFile} が無い"));
+        Assert.Equal(2, SessionStore.Load(dir).Steps.Count);
+    }
+
+    [DesktopFact]
+    public void 全編の動画が無くなっていても_記録を開ける()
+    {
+        var rec = new Recording(new Session { TargetName = "Demo", CreatedAt = DateTimeOffset.Now, Videos = [new() { File = "video.mp4" }, new() { File = "video-2.mp4" }] });
+        WindowCapture.SavePng(Solid(200, 100, Colors.SteelBlue), Path.Combine(dir, rec.NextImageFile));
+        var st = rec.AddStep(CaptureTrigger.Manual, new("画面", "W", "Demo"), rec.NextImageFile, 200, 100, DateTimeOffset.Now);
+        (st.VideoTime, st.TimelineVideo) = (TimeSpan.FromSeconds(1), "video.mp4");
+        File.WriteAllText(Path.Combine(dir, "video-2.mp4"), "壊れた動画");
+        SessionStore.Save(rec.Session, dir);
+
+        app = Open(AppExe, $"\"{dir}\"");
+        Wait(500);
+        Assert.False(app.HasExited);
+        Assert.StartsWith("step_recorder 編集", Native.Text(app.MainWindowHandle));
+        Assert.Null(AutomationElement.FromHandle(app.MainWindowHandle).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "TimeSlider")));
+    }
+
+    /// <summary>並べ替えても一覧のスクロール位置は変わらず、選んだステップが見える範囲から出るときだけ、見える所まで動く。</summary>
+    [DesktopTheory]
+    [InlineData(GroupMode.Sequence)]
+    [InlineData(GroupMode.ByScreen)]
+    public void 並べ替えても一覧が先頭に戻らない(GroupMode mode)
+    {
+        var rec = new Recording(new Session { TargetName = "Demo", CreatedAt = DateTimeOffset.Now });
+        for (var i = 0; i < 40; i++)
+        {
+            var file = rec.NextImageFile;
+            WindowCapture.SavePng(Solid(200, 100, Colors.SteelBlue), Path.Combine(dir, file));
+            rec.AddStep(CaptureTrigger.Manual, new("画面", "W", "Demo"), file, 200, 100, DateTimeOffset.Now);
+        }
+        SessionStore.Save(rec.Session, dir);
+        app = Open(AppExe, $"\"{dir}\"");
+        var editor = app.MainWindowHandle;
+        Wait(500);
+        Choose(editor, "Group", mode == GroupMode.Sequence ? "手順モード(撮った順)" : "画面一覧モード(画面ごと)");
+        Wait(300);
+
+        var list = Find(editor, "Steps");
+        var scroll = (ScrollPattern)list.GetCurrentPattern(ScrollPattern.Pattern);
+        double Percent() => scroll.Current.VerticalScrollPercent;
+        void Press(string name) => ((InvokePattern)Find(editor, new PropertyCondition(AutomationElement.NameProperty, name)).GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        var items = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem);
+        bool Inside(AutomationElement e)
+        {
+            var (r, view) = (e.Current.BoundingRectangle, list.Current.BoundingRectangle);
+            return !r.IsEmpty && r.Top >= view.Top - 1 && r.Bottom <= view.Bottom + 1;
+        }
+        AutomationElement Selected() => ((SelectionPattern)list.GetCurrentPattern(SelectionPattern.Pattern)).Current.GetSelection().Single();
+
+        scroll.SetScrollPercent(ScrollPattern.NoScroll, 50);
+        Wait(300);
+        var visible = list.FindAll(TreeScope.Descendants, items).Cast<AutomationElement>().Where(Inside).ToList();
+        ((SelectionItemPattern)visible[visible.Count / 2].GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
+        Wait(300);
+        var before = Percent();
+        Assert.InRange(before, 30, 70);
+
+        foreach (var name in new[] { "↓", "↑" })
+        {
+            Press(name);
+            Wait(300);
+            Assert.True(Math.Abs(Percent() - before) < 0.5, $"{name} でスクロール位置が動いた: {before:0.#}% → {Percent():0.#}%");
+        }
+
+        for (var i = 0; i < visible.Count + 2; i++) Press("↓");
+        Wait(300);
+        Assert.True(Percent() > before, "見える範囲から出ても、一覧がついてこない");
+        Assert.True(Inside(Selected()), "動かしたステップが見えない");
+    }
+
     /// <summary>画面一覧モードにすると、一覧も出力と同じく画面ごとに区切られる。</summary>
     [E2EFact]
     public void 画面一覧モードでは一覧を画面ごとに区切る()
@@ -392,8 +566,12 @@ public sealed class EditorSmokeTests : IDisposable
         Assert.Equal((0.4, 1.6), (R(saved.Steps[0].VideoStart), R(saved.Steps[0].VideoEnd)));
         Assert.Equal((1.6, 2.6), (R(saved.Steps[1].VideoStart), R(saved.Steps[1].VideoEnd)));
         Assert.Equal(["『氏名』欄に「x」と入力", "『住所』欄に「x」と入力"], saved.Steps.Select(s => s.Description));
-        // ポスターはそれぞれの区間の最初のフレーム(使わなくなった最初のポスターは保存で消える)
-        Assert.False(File.Exists(Path.Combine(dir, "images", "0001.png")));
+        // 使わなくなった最初のポスターは、保存では消さず(元に戻せる)、閉じるときに消す
+        var firstPoster = Path.Combine(dir, "images", "0001.png");
+        Assert.True(File.Exists(firstPoster));
+        app.CloseMainWindow();
+        Assert.True(Until(() => !File.Exists(firstPoster)), "閉じても使わないポスターが残る");
+        // ポスターはそれぞれの区間の最初のフレーム
         foreach (var (s, at) in saved.Steps.Zip([0.4, 1.6]))
         {
             var poster = BitmapFrame.Create(new Uri(Path.Combine(dir, s.ImageFile)), BitmapCreateOptions.None, BitmapCacheOption.OnLoad); // ファイルを掴んだままにしない
@@ -474,13 +652,6 @@ public sealed class EditorSmokeTests : IDisposable
         var slider = (RangeValuePattern)Find(editor, "TimeSlider").GetCurrentPattern(RangeValuePattern.Pattern);
         var box = Find(editor, "FullVideoBox");
         string Shown() => ((SelectionPattern)box.GetCurrentPattern(SelectionPattern.Pattern)).Current.GetSelection()[0].Current.Name;
-        void Select(AutomationElement parent, string name)
-        {
-            ((SelectionItemPattern)parent.FindFirst(TreeScope.Descendants, new AndCondition(
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
-                new PropertyCondition(AutomationElement.NameProperty, name))).GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
-            Wait(500);
-        }
 
         // 最初のステップ(1 本目)が選ばれている
         Assert.Equal("録画 1", Shown());
@@ -496,16 +667,9 @@ public sealed class EditorSmokeTests : IDisposable
         Assert.InRange(slider.Current.Value, 1.4, 1.6);
 
         // ドロップダウンでも切り替えられる
-        var expand = (ExpandCollapsePattern)box.GetCurrentPattern(ExpandCollapsePattern.Pattern);
-        expand.Expand();
-        Wait(300);
-        Select(box, "録画 1");
-        expand.Collapse();
+        Choose(editor, "FullVideoBox", "録画 1");
         Assert.InRange(slider.Current.Maximum, 1.8, 2.2);
-        expand.Expand();
-        Wait(300);
-        Select(box, "録画 2");
-        expand.Collapse();
+        Choose(editor, "FullVideoBox", "録画 2");
 
         slider.SetValue(2.5);
         Wait(300);
@@ -559,12 +723,16 @@ public sealed class EditorSmokeTests : IDisposable
         // フレームレートは録画したとき(15fps)以下から選べ、保存される
         var fps = Find(editor, "FpsBox");
         var expand = (ExpandCollapsePattern)fps.GetCurrentPattern(ExpandCollapsePattern.Pattern);
-        expand.Expand();
-        Wait(300);
-        var items = fps.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)).Cast<AutomationElement>().ToList();
-        Assert.Equal(["5fps", "10fps", "15fps"], items.Select(i => i.Current.Name));
-        ((SelectionItemPattern)items[1].GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
-        expand.Collapse();
+        List<string> items = [];
+        Until(() => // 項目が出そろう前や、ほかのウィンドウに一覧を閉じられたときは、開き直して読む
+        {
+            if (expand.Current.ExpandCollapseState != ExpandCollapseState.Expanded) expand.Expand();
+            Wait(300);
+            items = fps.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem)).Cast<AutomationElement>().Select(i => i.Current.Name).ToList();
+            return items.Count >= 3;
+        });
+        Assert.Equal(["5fps", "10fps", "15fps"], items);
+        Choose(editor, "FpsBox", "10fps");
         Wait(300);
         Press("保存");
         Assert.Equal(10, SessionStore.Load(dir).Steps[0].VideoFps);
@@ -684,14 +852,8 @@ public sealed class EditorSmokeTests : IDisposable
         var speedBox = Find(editor, "SpeedBox");
         void ChooseSpeed(string label)
         {
-            var expand = (ExpandCollapsePattern)speedBox.GetCurrentPattern(ExpandCollapsePattern.Pattern);
-            expand.Expand();
+            Choose(editor, "SpeedBox", label);
             Wait(300);
-            ((SelectionItemPattern)speedBox.FindFirst(TreeScope.Descendants, new AndCondition(
-                new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ListItem),
-                new PropertyCondition(AutomationElement.NameProperty, label))).GetCurrentPattern(SelectionItemPattern.Pattern)).Select();
-            expand.Collapse();
-            Wait(600);
         }
         string SelectedSpeed() => ((SelectionPattern)speedBox.GetCurrentPattern(SelectionPattern.Pattern)).Current.GetSelection()[0].Current.Name;
         bool Listed(string mark) => Find(editor, "Steps").FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text))

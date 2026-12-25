@@ -1,4 +1,5 @@
 using System.IO;
+using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using StepRecorder.Core;
 using Vortice.MediaFoundation;
@@ -187,6 +188,13 @@ public sealed class EncodeTests : IDisposable
             var delays = decoder.Frames.Select(f => (int)(ushort)((BitmapMetadata)f.Metadata).GetQuery("/grctlext/Delay")).ToList();
             Assert.InRange(delays.Sum() / 100.0, 3 / speed - 0.05, 3 / speed + 0.14);
             Assert.InRange(decoder.Frames.Count, 1, 31); // スローでも等速の 30 コマより増えない
+            // どのコマも自分の色になる
+            for (var k = 0; k < decoder.Frames.Count; k++)
+            {
+                var px = new byte[4];
+                new FormatConvertedBitmap(decoder.Frames[k], PixelFormats.Bgra32, null, 0).CopyPixels(new System.Windows.Int32Rect(w / 2, h / 2, 1, 1), px, 4, 0);
+                Assert.InRange(px[1], Shade((int)((1 + k * delays[0] / 100.0 * speed) * 15)) - 10, Shade((int)((1 + k * delays[0] / 100.0 * speed) * 15)) + 10);
+            }
         }
 
         // フレームレートを下げて切り出せる。GIF は 10fps と下げた値の少ない方
