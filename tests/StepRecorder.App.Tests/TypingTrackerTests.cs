@@ -1,3 +1,5 @@
+using System.Diagnostics;
+
 namespace StepRecorder.App.Tests;
 
 public class TypingTrackerTests
@@ -10,12 +12,13 @@ public class TypingTrackerTests
     readonly Dictionary<string, string> values = [];
     readonly List<string> log = [];
     readonly TypingTracker tracker;
+    FocusedField? opened; // 候補の一覧を開いている欄
 
-    public TypingTrackerTests() => tracker = new(f => f.Password ? "●●●●" : values.GetValueOrDefault(f.Id));
+    public TypingTrackerTests() => tracker = new(f => f.Password ? "●●●●" : values.GetValueOrDefault(f.Id), () => opened);
 
     void Add(TypedInput? t) { if (t != null) log.Add($"{t.Field.Id}={t.Value}@{t.Pressed}"); }
     void Type(FocusedField? field, FocusedField? now, long at) => Add(tracker.Type(field, now, at));
-    void Key(FocusedField? field, int vk = 0x09) { Add(tracker.Flush()); tracker.Pass(field, vk); }
+    void Key(FocusedField? field, int vk = 0x09) { Add(tracker.Flush()); tracker.Pass(field, vk, 0); }
 
     [Fact]
     public void 続けて打った分は_打ち始めの時刻で1つになる()
@@ -32,8 +35,9 @@ public class TypingTrackerTests
     public void 同じ値をもう一度打っても残る() // 送信すると空になる欄など
     {
         values["ID"] = "ok";
-        Type(Id, Id, 1); Key(Id);
-        Type(Id, Id, 2); Key(Id);
+        var later = Stopwatch.Frequency; // 1 秒後
+        Type(Id, Id, 1); Key(Id, 0x0D);
+        Type(Id, Id, 2); Type(Id, Id, later); Key(Id, 0x0D); // 送信してすぐ打ち始める
         Assert.Equal(["ID=ok@1", "ID=ok@2"], log);
     }
 
@@ -139,7 +143,7 @@ public class TypingTrackerTests
         values["ID"] = "1,000"; // 離れると書式が変わる
         Type(Button, Button, 4); Key(Button);
         Type(Id, Id, 5); Add(tracker.Flush());
-        tracker.Leave(); // クリックで離れた
+        tracker.Leave(0); // クリックで離れた
         values["ID"] = "";
         Type(Button, Button, 6); Add(tracker.Flush());
         Assert.Equal(["氏名=山田@1", "ID=1000@3", "ID=1,000@5"], log);
@@ -194,7 +198,7 @@ public class TypingTrackerTests
         Type(Option, Option, 2);
         values["ID"] = "tok";
         if (vk != 0) Key(vk is 0x0D or 0x76 ? Option : null, vk); // 修飾キー付きでは欄を調べない
-        else { Add(tracker.Flush()); tracker.Leave(f => f == Id); }
+        else { Add(tracker.Flush()); tracker.Leave(0, f => f == Id); }
         Type(Option, Option, 3);
         values["ID"] = "osaka";
         Key(Option);
@@ -212,10 +216,67 @@ public class TypingTrackerTests
         if (!plain) Type(Option, Option, 2);
         values["ID"] = "山田";
         if (vk != 0) Key(Id, vk);
-        else { Add(tracker.Flush()); tracker.Leave(_ => false); }
+        else { Add(tracker.Flush()); tracker.Leave(0, _ => false); }
         values["ID"] = ""; // 登録されて空になる
         Type(Option, Option, 3); Key(Option);
         Type(Button, Button, 4); Key(Button);
         Assert.Equal(["ID=山田@1"], log);
+    }
+
+    [Fact]
+    public void 候補がすぐ出て打った欄を一度も見られなくても_候補を開いている欄に残る()
+    {
+        opened = Id;
+        Type(Option, Option, 1);
+        values["ID"] = "tok";
+        Key(Option);
+        Assert.Equal(["ID=tok@1"], log);
+    }
+
+    [Fact]
+    public void Tabのあとも前の欄に見える間に打って_値が変わらなければ前の欄の入力にしない()
+    {
+        values["ID"] = "ab";
+        Type(Id, Id, 1); Key(Id);
+        Assert.True(tracker.IsLeaving(Id, 2));
+        Type(Id, Id, 2); Key(Id); // フォーカスの移動が追いつかないまま、さらに次へ
+        Assert.Equal(["ID=ab@1"], log);
+        Assert.False(tracker.IsLeaving(Name, 2));
+        Assert.False(tracker.IsLeaving(Id, Stopwatch.Frequency)); // 1 秒たっても前の欄なら、移っていない
+    }
+
+    [Fact]
+    public void Tabを字下げに使う欄では_続きも残る()
+    {
+        values["ID"] = "a";
+        Type(Id, Id, 1); Key(Id);
+        Type(Id, Id, 2);
+        values["ID"] = "a\tb";
+        Key(Id);
+        Assert.Equal(["ID=a@1", "ID=a\tb@2"], log);
+    }
+
+    [Fact]
+    public void Tabを押した欄を調べる前に移り終えていても_次の欄の入力が残る()
+    {
+        values["ID"] = "ab";
+        Type(Id, Id, 1);
+        Key(Pin); // Tab を押した欄として、次の欄が返る
+        Type(Pin, Pin, 2);
+        Key(Name);
+        Assert.Equal(["ID=ab@1", "PIN=●●●●@2"], log);
+    }
+
+    [Fact]
+    public void パスワード欄を打たずに通り過ぎてすぐ打っても_パスワードの入力にしない()
+    {
+        Key(Pin);
+        Type(Pin, Pin, 1); // まだ暗証の欄に見える
+        Type(Name, Name, 2);
+        values["氏名"] = "山田";
+        Key(Name);
+        Key(Pin);
+        Type(Pin, Button, 3); Key(Button); // 次のチェックボックスを Space で押す
+        Assert.Equal(["氏名=山田@2"], log);
     }
 }

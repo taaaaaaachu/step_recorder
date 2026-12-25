@@ -17,16 +17,37 @@ static class Uia
 
     public static AutomationElement? FromPoint(int x, int y) => Try(() => AutomationElement.FromPoint(new(x, y)));
 
-    /// <summary>フォーカスのある欄と、パスワード欄か(取れなければ念のため true。伏せる側に倒す)。取れなければ null。</summary>
-    public static FocusedField? Focused()
+    /// <summary>フォーカスのある欄。取れなければ null。候補の項目は打つたびに作り直され、調べる間に消えることがあるので、消えたら調べ直す。</summary>
+    public static FocusedField? Focused() => Try(() =>
     {
-        var e = Try(() => AutomationElement.FocusedElement);
-        if (e == null) return null;
-        var type = Try(() => e.Current.ControlType);
-        return new(e, Try(() => (object)e.Current.IsPassword) is not false, Try(() => string.Join('.', e.GetRuntimeId() ?? [])) ?? "",
-            type == null || type == ControlType.Edit || type == ControlType.Document || type == ControlType.ComboBox,
+        for (var i = 0; ; i++)
+        {
+            try { return Describe(AutomationElement.FocusedElement); }
+            catch (ElementNotAvailableException) when (i < 3) { }
+        }
+    });
+
+    /// <summary>window の中で、候補の一覧を開いている入力欄。無ければ null。</summary>
+    public static FocusedField? Suggesting(nint window) => Try(() =>
+        AutomationElement.FromHandle(window).FindFirst(TreeScope.Descendants, new AndCondition(
+            new PropertyCondition(ExpandCollapsePattern.ExpandCollapseStateProperty, ExpandCollapseState.Expanded),
+            new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox), new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit)))) is { } e
+            && Describe(e) is { IsInput: true } field ? field : null);
+
+    static FocusedField Describe(AutomationElement e)
+    {
+        var type = e.Current.ControlType;
+        // ブラウザーのページ本体は、URL を値に持つ読み取り専用の Document
+        var input = type == ControlType.Edit || type == ControlType.ComboBox || type == ControlType.Spinner || type == ControlType.Document && !IsReadOnly(e);
+        return new(e, e.Current.IsPassword, string.Join('.', e.GetRuntimeId() ?? []), input,
             type == ControlType.ListItem || type == ControlType.DataItem || type == ControlType.TreeItem);
     }
+
+    static bool IsReadOnly(AutomationElement e) => e.TryGetCurrentPattern(ValuePattern.Pattern, out var p) && ((ValuePattern)p).Current.IsReadOnly;
+
+    // 文字を打つ部品ではないが、ブラウザーでは空や URL の値を持つもの
+    static readonly ControlType[] NotTyped = [ControlType.CheckBox, ControlType.RadioButton, ControlType.Button, ControlType.SplitButton,
+        ControlType.Hyperlink, ControlType.MenuItem, ControlType.TabItem, ControlType.List, ControlType.Image];
 
     /// <summary>部品情報。矩形はスクリーン上の座標。</summary>
     public static ElementInfo? Info(AutomationElement? e) => e == null ? null : Try(() =>
@@ -44,10 +65,11 @@ static class Uia
             ? r with { X = r.X - origin.Left, Y = r.Y - origin.Top } : null,
     };
 
-    /// <summary>入力欄の現在値。パスワード欄は伏せ字。値を持たない部品は null。</summary>
+    /// <summary>入力欄の現在値。パスワード欄は伏せ字。値を持たない部品と、文字を打つ所でない部品は null。</summary>
     public static string? Value(AutomationElement e) => Try(() =>
     {
         if (e.Current.IsPassword) return "●●●●";
+        if (NotTyped.Contains(e.Current.ControlType) || e.Current.ControlType == ControlType.Document && IsReadOnly(e)) return null;
         return e.TryGetCurrentPattern(ValuePattern.Pattern, out var p) ? ((ValuePattern)p).Current.Value : null;
     });
 
@@ -61,7 +83,7 @@ static class Uia
 }
 
 /// <summary>
-/// フォーカスのある欄。Id は RuntimeId(取れなければ空)。IsInput は文字の入力欄か(表のセルなどは false。種類が取れなければ true)。
+/// フォーカスのある欄。Id は RuntimeId(取れなければ空)。IsInput は文字の入力欄か(表のセルなどは false)。
 /// IsOption は一覧の項目か。候補の一覧が出る欄では、打っている間も候補の項目にフォーカスがあるように見えることがある。
 /// 押した直後に調べると、まだ前の欄にある(Tab の処理が済んでいない)ことがあり、処理するときに調べると、もう次の欄にあることがある。
 /// </summary>
