@@ -452,12 +452,13 @@ sealed class RecorderEngine
     {
         var mods = (ctrl ? HotkeyModifiers.Ctrl : 0) | (alt ? HotkeyModifiers.Alt : 0) | (shift ? HotkeyModifiers.Shift : 0) | (win ? HotkeyModifiers.Win : 0);
         if (ownHotkeys.Contains((mods, vk))) return;
-        var (kind, name) = KeyClassifier.Classify(vk, ctrl, alt, shift, win, ImeOpen(fg));
+        var imeOpen = ImeOpen(fg);
+        var (kind, name) = KeyClassifier.Classify(vk, ctrl, alt, shift, win, imeOpen);
         FocusedField? now = null;
         if (kind == KeyKind.Shortcut)
         {
             Flush();
-            if (!KeyClassifier.EditsInPlace(vk, ctrl, alt, win)) typing.Pass(field);
+            if (!KeyClassifier.EditsInPlace(vk, ctrl, alt, win, imeOpen)) typing.Pass(field);
             AddOperation(new Operation { Kind = OperationKind.KeyPress, Keys = name, Time = time }, pressed);
         }
         else if (kind == KeyKind.Typing)
