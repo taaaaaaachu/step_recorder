@@ -56,6 +56,7 @@ sealed class VideoRecorder
     long audioAt; // 音をどこまでエンコーダーに渡したか(Ticks)
     volatile object origin; // 動画に当たるスクリーン上の範囲(RECT)。録画のスレッドが更新し、ToVideo が読む
     volatile Exception? error;
+    volatile bool leftOpen; // 閉じ終わらない取り込みを待たずに終えた
     readonly TaskCompletionSource<Exception> failure = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>録画が途中で続けられなくなったら、その理由で完了する(うまくいっている間は完了しない)。</summary>
@@ -135,6 +136,7 @@ sealed class VideoRecorder
         EndTime();
         string State() => $"動画 {clock.Elapsed:hh\\:mm\\:ss}、待っているフレーム {frames.Count}、渡した音 {TimeSpan.FromTicks(Interlocked.Read(ref audioAt)):hh\\:mm\\:ss}、エンコード {encoding.Status}";
         SlowWait.Run("画面の取り込みの停止", loop.Join, slow, State, slowAfter);
+        if (leftOpen) slow?.Invoke("画面の取り込みを閉じ終わらないので、待たずに終えます");
         SlowWait.Run("録音の停止", () => audio?.Dispose(), slow, State, slowAfter);
         frames.CompleteAdding();
         SlowWait.Run("mp4 の書き終え", () => Task.WaitAny(encoding), slow, State, slowAfter);
@@ -155,9 +157,11 @@ sealed class VideoRecorder
     void CaptureLoop()
     {
         var sources = new Dictionary<nint, CaptureSource>();
+        var closing = new BackgroundClose(); // 対象のアプリが終わった直後などに、WGC を閉じる呼び出しが戻らないことがある
+        Gpu? gpu = null;
         try
         {
-            using var gpu = new Gpu();
+            gpu = new Gpu();
             // 録り始めは WGC のフレームがまだ届いておらず真っ白になるので、全部のウィンドウの最初のフレームを待ってから時計を動かす
             foreach (var (h, _) in input.Items())
                 if (CaptureSource.TryCreate(gpu, h, input.CreateItem, cursor) is { } s) sources[h] = s;
@@ -173,7 +177,7 @@ sealed class VideoRecorder
                 var items = input.Items();
                 foreach (var gone in sources.Keys.Except(items.Select(i => i.Handle)).ToList())
                 {
-                    sources[gone].Dispose();
+                    closing.Start(sources[gone].Dispose);
                     sources.Remove(gone);
                 }
                 foreach (var (h, _) in items)
@@ -220,8 +224,10 @@ sealed class VideoRecorder
         }
         finally
         {
-            foreach (var s in sources.Values) s.Dispose();
             started.Set(); // 失敗しても Start を待たせ続けない
+            foreach (var s in sources.Values) closing.Start(s.Dispose);
+            if (closing.Wait(TimeSpan.FromSeconds(3))) gpu?.Dispose(); // 閉じ終わらない取り込みがまだ使っている間は、解放しない
+            else leftOpen = true;
         }
     }
 
