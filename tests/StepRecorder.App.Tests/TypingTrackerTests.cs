@@ -123,4 +123,34 @@ public class TypingTrackerTests
         Type(null, null, 3); Key(null);
         Assert.Equal(["ID=a@1"], log);
     }
+
+    [Fact]
+    public void チェックボックスをSpaceで押しても_前の欄の入力にしない()
+    {
+        values["氏名"] = "山田";
+        values["ID"] = "";
+        Type(Name, Name, 1); Key(Name);
+        Key(Id); // 空の欄を飛ばす
+        Type(Option, Option, 2); Key(Option);
+        Assert.Equal(["氏名=山田@1"], log);
+
+        values["ID"] = "1000";
+        Type(Id, Id, 3); Key(Id);
+        values["ID"] = "1,000"; // 離れると書式が変わる
+        Type(Option, Option, 4); Key(Option);
+        Type(Id, Id, 5); Add(tracker.Flush());
+        tracker.Leave(); // クリックで離れた
+        values["ID"] = "";
+        Type(Option, Option, 6); Add(tracker.Flush());
+        Assert.Equal(["氏名=山田@1", "ID=1000@3", "ID=1,000@5"], log);
+    }
+
+    [Fact]
+    public void Tabの処理が済む前にチェックボックスを押しても_前の欄の入力にしない()
+    {
+        values["氏名"] = "山田";
+        Type(Name, Name, 1); Key(Name);
+        Type(Name, Option, 2); Key(Option);
+        Assert.Equal(["氏名=山田@1"], log);
+    }
 }

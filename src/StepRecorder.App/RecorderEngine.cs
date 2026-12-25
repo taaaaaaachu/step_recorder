@@ -63,7 +63,7 @@ sealed class RecorderEngine
         set
         {
             paused = value;
-            if (value) Enqueue(Flush); // 止める前に打った分までで確定する(停止中に打った分を読まない)
+            if (value) Enqueue(FlushAndLeave); // 止める前に打った分までで確定する(停止中に打った分を読まない)
         }
     }
 
@@ -349,7 +349,7 @@ sealed class RecorderEngine
                         var at = DateTimeOffset.Now;
                         Enqueue(() =>
                         {
-                            Flush();
+                            FlushAndLeave();
                             RecordMouse(info.pt, side, pressed);
                             AddOperation(new Operation { Kind = OperationKind.KeyPress, Keys = name, Time = at }, pressed);
                         });
@@ -381,7 +381,7 @@ sealed class RecorderEngine
         if (shoots && !clipping) shots.Add(shot = new(() => Take(root)));
         Enqueue(() =>
         {
-            Flush();
+            FlushAndLeave();
             held = RecordMouse(new() { X = ev.ScreenPoint.X, Y = ev.ScreenPoint.Y }, action, pressed);
             if (shoots) OnClick(root, ev, pressed, shot, element!.GetAwaiter().GetResult());
         });
@@ -508,6 +508,13 @@ sealed class RecorderEngine
 
     /// <summary>入力中の欄の値を読み、入力操作として記録する。同じ欄への続きの入力は Recording が1つにまとめる。</summary>
     void Flush() => AddInput(typing.Flush());
+
+    /// <summary>入力を確定させ、次に打つのは別の欄かもしれないことにする。</summary>
+    void FlushAndLeave()
+    {
+        Flush();
+        typing.Leave();
+    }
 
     void AddInput(TypedInput? input)
     {

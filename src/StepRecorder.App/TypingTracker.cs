@@ -12,7 +12,7 @@ sealed class TypingTracker(Func<FocusedField, string?> value)
     FocusedField? typing;
     long started;
     bool unsure; // typing に打ったとは限らない。値が変わっていたときだけ入力とみなす
-    FocusedField? lastField; // 最後に打った入力欄
+    FocusedField? lastField; // 最後に打った入力欄。区切りのキーやクリックで離れたら null
     (string Id, string Value) known = ("", ""); // 値が分かっている欄と、その値
 
     /// <summary>文字を打った。field は押した直後の欄、now は処理するときの欄。打つ間に別の欄へ移っていれば、前の欄の入力を返す。</summary>
@@ -36,14 +36,19 @@ sealed class TypingTracker(Func<FocusedField, string?> value)
         if (field == null) return null;
         // 表のセルは編集欄に変わる。値が変わっていなければ、前の欄を離れる処理が済む前に打っている
         if (now is { IsInput: true } && now.Differs(field) && (!field.IsInput || !field.Password && Unchanged(field, value(field)))) return now;
+        unsure = field.IsInput && !field.Password && now != null && now.Differs(field); // 次の部品(チェックボックスなど)を押しただけかもしれない
         if (field.IsInput || lastField == null || value(field) != null) return field;
         unsure = true; // 候補の項目を選んだまま打ち足した
         return lastField;
     }
 
+    /// <summary>クリックなどで、打っていた欄から離れたかもしれない。</summary>
+    public void Leave() => lastField = null;
+
     /// <summary>区切りのキーを field で押した。打たずに通り過ぎた欄と見分けるため、値を覚える。</summary>
     public void Pass(FocusedField? field)
     {
+        Leave();
         if (field is { IsInput: true, Id: not "" } && value(field) is { } v) known = (field.Id, v);
     }
 
