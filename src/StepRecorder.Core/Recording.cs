@@ -91,7 +91,7 @@ public sealed class Recording(Session session)
     static void Append(Step step, Operation op)
     {
         var last = step.Operations.LastOrDefault();
-        if (op.Kind == OperationKind.TextInput && last?.Kind == OperationKind.TextInput && SameElement(last.Element, op.Element))
+        if (op.Kind == OperationKind.TextInput && last?.Kind == OperationKind.TextInput && !op.NewCell && SameElement(last.Element, op.Element))
             last.Text = op.Text; // 同じ欄への連続入力は1つにまとめる
         else
             step.Operations.Add(op);

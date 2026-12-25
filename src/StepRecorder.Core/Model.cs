@@ -40,6 +40,8 @@ public sealed class Operation
     public PixelPoint? Point { get; set; }
     /// <summary>TextInput の入力内容(パスワード欄は伏せ字)。</summary>
     public string? Text { get; set; }
+    /// <summary>表の別のセルへの入力なので、直前の入力とまとめない(記録中だけ使う)。</summary>
+    [System.Text.Json.Serialization.JsonIgnore] public bool NewCell { get; set; }
     /// <summary>KeyPress のキー表記(例: "Ctrl+S")。</summary>
     public string? Keys { get; set; }
 }

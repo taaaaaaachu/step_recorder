@@ -90,6 +90,17 @@ public class SessionTests
     }
 
     [Fact]
+    public void 編集欄を使い回す表では_別のセルへの入力をまとめない()
+    {
+        var rec = new Recording(new Session());
+        rec.AddStep(CaptureTrigger.Manual, new("画面", "W", "Demo"), "images/0001.png", 100, 100, DateTimeOffset.Now);
+        foreach (var (text, cell) in new[] { ("1", true), ("10", false), ("20", true) })
+            rec.AddOperation(new() { Kind = OperationKind.TextInput, Text = text, NewCell = cell, Element = new("数量", "Edit", "", null) { RuntimeId = "2.1" } });
+        Assert.Equal(["10", "20"], rec.Session.Steps[0].Operations.Select(o => o.Text));
+        Assert.DoesNotContain("ewCell", JsonSerializer.Serialize(rec.Session, SessionStore.Options));
+    }
+
+    [Fact]
     public void 名前の無い別々の欄への入力は_1つにまとめない()
     {
         var rec = new Recording(new Session());

@@ -36,8 +36,9 @@ sealed class RecorderEngine
     ClickEvent? lastClick;
     Step? lastClickStep;
     bool unsaved; // session.json にまだ書いていないステップか操作がある
-    readonly TypingTracker typing = new(f => Uia.Value(f.Element), () => Uia.Suggesting(GetForegroundWindow()));
+    readonly TypingTracker typing = new(Value, () => Uia.Suggesting(GetForegroundWindow()));
     readonly HiddenChars hidden = new();
+    readonly ConcurrentDictionary<string, bool> passwords = new(); // パスワード欄だった欄。「パスワードを表示」で普通の欄に変わっても伏せる
     nint lastTargetRoot;
     readonly Timer flushTimer;
     (MouseStroke Stroke, VideoRecorder Recorder)? held; // ボタンを押している間の、押したときの操作と、それを残した動画
@@ -97,8 +98,8 @@ sealed class RecorderEngine
         keyProc = KeyProc;
         flushTimer = new Timer(_ => Enqueue(() =>
         {
-            Flush();
-            if (hidden.Any && FocusedInTarget(Volatile.Read(ref moves)) is { } f) unsaved |= hidden.Settle(f); // 手を止めたので、フォーカスは移り終わっている
+            var input = Flush();
+            if (hidden.Field != null && FocusedInTarget(Volatile.Read(ref moves)) is { } f) SettleHidden(f, input, idle: true);
         }));
         worker = new Thread(Work) { IsBackground = true, Name = "recorder-worker" };
         worker.SetApartmentState(ApartmentState.STA); // WPF の画像処理用
@@ -152,7 +153,7 @@ sealed class RecorderEngine
         stage?.Invoke($"撮った画像を保存しています(残り {queue.Count} 件)");
         Enqueue(() =>
         {
-            Flush();
+            FlushAndLeave();
             if (clip != null || full != null) stage?.Invoke("動画を書き終えています");
             StopVideos();
         });
@@ -170,7 +171,7 @@ sealed class RecorderEngine
     public void ToggleClip() => Enqueue(() =>
     {
         if (recordVideo || Paused && clip == null) return;
-        Flush();
+        FlushAndLeave();
         if (clip != null) { StopClip(); return; }
         // ステップは録り始めたら作り、録っている間の操作はこのステップに足す
         if (!target.TryGetActiveWindow(lastTargetRoot, out var root)) return;
@@ -396,13 +397,16 @@ sealed class RecorderEngine
         Task<Taken?>? shot = null;
         // 部品も押した直後に調べる。順番を待つと、クリックで閉じたダイアログの下の部品を取ってしまう
         var element = shoots ? Task.Run(() => Uia.Info(Uia.FromPoint(ev.ScreenPoint.X, ev.ScreenPoint.Y))) : null;
-        Interlocked.Increment(ref moves);
+        var moved = Interlocked.Increment(ref moves);
+        var focus = Task.Run(() => FocusedInTarget(moved)); // 離れる欄
         if (shoots && !clipping) shots.Add(shot = new(() => Take(root)));
         Enqueue(() =>
         {
-            Flush();
+            var input = Flush();
+            var field = focus.GetAwaiter().GetResult();
+            SettleHidden(field, input);
             hidden.Discard();
-            typing.Leave(pressed, f => Uia.Info(f.Element)?.Rect is { } r
+            typing.Leave(pressed, field, f => Uia.Info(f.Element)?.Rect is { } r
                 && ev.ScreenPoint.X >= r.X && ev.ScreenPoint.X < r.X + r.Width && ev.ScreenPoint.Y >= r.Y && ev.ScreenPoint.Y < r.Y + r.Height);
             held = RecordMouse(new() { X = ev.ScreenPoint.X, Y = ev.ScreenPoint.Y }, action, pressed);
             if (shoots) OnClick(root, ev, pressed, shot, element!.GetAwaiter().GetResult());
@@ -425,7 +429,7 @@ sealed class RecorderEngine
                 var moved = vk is 0x09 or 0x0D ? Interlocked.Increment(ref moves) : Volatile.Read(ref moves); // Tab・Enter
                 // 打った欄は押した直後に調べる。順番を待つと次の欄へ移っていて、パスワードを伏せ損なう
                 var field = ctrl || alt || win ? null : Task.Run(() => FocusedInTarget(moved));
-                Enqueue(() => OnKey(fg, vk, ctrl, alt, shift, win, time, pressed, packet, field?.GetAwaiter().GetResult(), moved));
+                Enqueue(() => OnKey(fg, vk, ctrl, alt, shift, win, time, pressed, packet, field, moved));
             }
         }
         return CallNextHookEx(0, n, w, l);
@@ -434,8 +438,14 @@ sealed class RecorderEngine
     int moves; // 欄を移りうる操作(Tab・Enter・クリック)の数
 
     /// <summary>対象の中でフォーカスのある欄。対象の外へ移っていれば null。moved(打ったときの moves)のあとに欄を移りうる操作があれば、打った欄か分からないので null。</summary>
-    FocusedField? FocusedInTarget(int moved) =>
-        Volatile.Read(ref moves) == moved && Uia.Focused() is { } f && target.OwnsKey(GetForegroundWindow()) && Volatile.Read(ref moves) == moved ? f : null;
+    FocusedField? FocusedInTarget(int moved)
+    {
+        if (Volatile.Read(ref moves) != moved || Uia.Focused() is not { } f || !target.OwnsKey(GetForegroundWindow()) || Volatile.Read(ref moves) != moved) return null;
+        if (f.Password && f.Id != "") passwords[f.Id] = true;
+        return passwords.ContainsKey(f.Id) ? f with { Password = true } : f;
+    }
+
+    static string? Value(FocusedField f) => f.Password ? "●●●●" : Uia.Value(f.Element);
 
     // ---- ワーカースレッド ----
 
@@ -474,35 +484,60 @@ sealed class RecorderEngine
         lastClick = ev;
     }
 
-    void OnKey(nint fg, int vk, bool ctrl, bool alt, bool shift, bool win, DateTimeOffset time, long pressed, char? packet, FocusedField? field, int moved)
+    void OnKey(nint fg, int vk, bool ctrl, bool alt, bool shift, bool win, DateTimeOffset time, long pressed, char? packet, Task<FocusedField?>? focus, int moved)
     {
         var mods = (ctrl ? HotkeyModifiers.Ctrl : 0) | (alt ? HotkeyModifiers.Alt : 0) | (shift ? HotkeyModifiers.Shift : 0) | (win ? HotkeyModifiers.Win : 0);
         if (ownHotkeys.Contains((mods, vk))) return;
-        var (kind, name) = KeyClassifier.Classify(vk, ctrl, alt, shift, win, ImeOpen(fg));
-        FocusedField? now = null;
+        var ime = ImeOpen(fg);
+        var (kind, name) = KeyClassifier.Classify(vk, ctrl, alt, shift, win, ime);
+        FocusedField? field, now = null;
+        if (vk == 0x08 && !ctrl) hidden.Back();
+        else if (ctrl || vk is 0x2E or (>= 0x21 and <= 0x28)) hidden.Break(); // Delete・矢印など
         if (kind == KeyKind.Shortcut)
         {
-            Flush();
-            typing.Pass(field, vk, pressed);
-            if (vk == 0x09) hidden.Discard(); // Tab
+            var input = Flush(); // 欄を調べ終えるのを待つ間に、ダイアログごと消えることがあるので先に読む
+            field = focus?.GetAwaiter().GetResult();
+            SettleHidden(field, input);
+            if (typing.Pass(field, vk, pressed)) hidden.Discard();
             AddOperation(new Operation { Kind = OperationKind.KeyPress, Keys = name, Time = time }, pressed);
         }
         else if (kind == KeyKind.Typing)
         {
+            field = focus?.GetAwaiter().GetResult();
             now = FocusedInTarget(moved);
-            if (field != null && !typing.IsLeaving(field, pressed)) unsaved |= hidden.Settle(field);
-            AddInput(typing.Type(field, now, pressed));
+            if (vk is 0x0D or 0x1B) typing.Confirm(field, pressed); // 日本語入力の確定・取消
+            else AddInput(typing.Type(field, now, pressed));
+            if (field != null && field.Id == hidden.Field?.Id) SettleHidden(field, null);
+            else if (field != null) hidden.Discard();
             flushTimer.Change(1500, Timeout.Infinite); // 入力が止まったら確定させる
         }
-        RecordKey(fg, vk, ctrl, alt, shift, win, pressed, packet, FocusedField.Hides(field, now),
-            field is { Password: false } && (now == null || typing.IsLeaving(field, pressed) && !FocusedField.Hides(field, now)) ? field : null);
+        else
+        {
+            if (vk is 0x21 or 0x22 or 0x26 or 0x28) AddInput(typing.MoveRow()); // PageUp・PageDown・↑・↓
+            field = focus?.GetAwaiter().GetResult();
+        }
+        var hide = FocusedField.Hides(field, now);
+        var left = typing.MaybeLeft(field);
+        RecordKey(fg, vk, ctrl, alt, shift, win, pressed, packet, hide, field is { Password: false, IsUnknown: false } && (now == null || left && !hide) ? field : null, left, ime);
+    }
+
+    /// <summary>伏せた文字のうち、打ったように見えた欄に入ったと確かめられたものを戻す。field は今フォーカスのある欄、input は今確定した入力、idle は手を止めたあとか。</summary>
+    void SettleHidden(FocusedField? field, TypedInput? input, bool idle = false)
+    {
+        if (hidden.Field is not { } origin) return;
+        if (field != null && field.Id == origin.Id && !typing.MaybeLeft(field)) { unsaved |= hidden.Settle(field); return; }
+        var value = input?.Field.Id == origin.Id ? input.Value : Value(origin);
+        // 値を読めない文書では、手を止めてもフォーカスがあることで確かめる
+        var shown = hidden.Prove(value) || idle && value == null && origin.IsMultiline && field?.Id == origin.Id && hidden.Show();
+        if (shown) typing.Stay(origin);
+        unsaved |= shown;
     }
 
     /// <summary>
     /// 録画している間に押したキーを、動画に重ねるために動画上の時刻と一緒に残す(録画ボタンの動画はそのステップに、全編は記録に)。
     /// パスワード欄で打った文字(hide)は伏せる。どの欄に入ったか確かでない文字も、doubtful の欄に入ったと分かるまでは伏せる。
     /// </summary>
-    void RecordKey(nint fg, int vk, bool ctrl, bool alt, bool shift, bool win, long pressed, char? packet, bool hide, FocusedField? doubtful)
+    void RecordKey(nint fg, int vk, bool ctrl, bool alt, bool shift, bool win, long pressed, char? packet, bool hide, FocusedField? doubtful, bool left, bool ime)
     {
         var recorder = clip?.Recorder ?? full;
         if (recorder == null || KeyLabel.Of(vk, ctrl, alt, shift, win, packet ?? TypedChar(vk, shift, fg)) is not { } label) return;
@@ -511,7 +546,7 @@ sealed class RecorderEngine
         if (label.IsChar && doubtful != null)
         {
             var i = keys.Count;
-            hidden.Add(doubtful, () => keys[i] = keys[i] with { Text = label.Text });
+            hidden.Add(doubtful, label.Text, left, ime, () => Value(doubtful), () => keys[i] = keys[i] with { Text = label.Text });
         }
         keys.Add(new KeyStroke(recorder.TimeAt(pressed), text, label.IsChar));
     }
@@ -541,20 +576,27 @@ sealed class RecorderEngine
     }
 
     /// <summary>入力中の欄の値を読み、入力操作として記録する。同じ欄への続きの入力は Recording が1つにまとめる。</summary>
-    void Flush() => AddInput(typing.Flush());
+    TypedInput? Flush()
+    {
+        var input = typing.Flush();
+        AddInput(input);
+        return input;
+    }
 
     /// <summary>入力を確定させ、次に打つのは別の欄かもしれないことにする。</summary>
     void FlushAndLeave()
     {
-        Flush();
+        var input = Flush();
+        if (hidden.Field != null) SettleHidden(FocusedInTarget(Volatile.Read(ref moves)), input);
+        hidden.Discard();
         typing.Leave(Stopwatch.GetTimestamp());
     }
 
     void AddInput(TypedInput? input)
     {
-        if (input is not var (field, value, pressed)) return;
+        if (input is not var (field, value, pressed, newCell)) return;
         var element = Uia.Info(field.Element) is { } info ? info with { Rect = null } : null;
-        AddOperation(new Operation { Kind = OperationKind.TextInput, Time = DateTimeOffset.Now, Element = element, Text = value }, pressed);
+        AddOperation(new Operation { Kind = OperationKind.TextInput, Time = DateTimeOffset.Now, Element = element, Text = value, NewCell = newCell }, pressed);
     }
 
     /// <summary>直近のステップに操作を足す。録画ボタンの動画の間なら、押した時刻(pressed)の動画上の時刻も持たせる。</summary>

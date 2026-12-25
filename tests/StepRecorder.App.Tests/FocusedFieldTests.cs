@@ -25,6 +25,14 @@ public class FocusedFieldTests
     }
 
     [Fact]
+    public void 中の部品が見えないアプリでは伏せる()
+    {
+        var window = Field("1", input: false) with { IsUnknown = true };
+        Assert.True(FocusedField.Hides(window, window));
+        Assert.True(FocusedField.Hides(window, Field("2")));
+    }
+
+    [Fact]
     public void Idが取れなければ_別の欄とはみなさない()
     {
         Assert.True(Field("1").Differs(Field("2")));

@@ -37,8 +37,28 @@ public class TypingTrackerTests
         values["ID"] = "ok";
         var later = Stopwatch.Frequency; // 1 秒後
         Type(Id, Id, 1); Key(Id, 0x0D);
-        Type(Id, Id, 2); Type(Id, Id, later); Key(Id, 0x0D); // 送信してすぐ打ち始める
+        values["ID"] = "";
+        Type(Id, Id, 2); // 送信してすぐ打ち始める
+        values["ID"] = "ok";
+        Type(Id, Id, later); Key(Id, 0x0D);
         Assert.Equal(["ID=ok@1", "ID=ok@2"], log);
+        Type(Pin, Pin, later); Key(Pin, 0x0D);
+        Type(Pin, Pin, later * 3); Key(Pin, 0x0D); // 暗証を打ち直す
+        Assert.Equal(["PIN=●●●●@" + later, "PIN=●●●●@" + later * 3], log[2..]);
+    }
+
+    [Theory]
+    [InlineData(true)] // Tab
+    [InlineData(false)] // ほかの所のクリック
+    public void 固まったアプリで前の欄が見え続けても_打っていない欄の値を残さない(bool tab)
+    {
+        var second = Stopwatch.Frequency;
+        values["ID"] = "A001";
+        if (tab) Key(Id); else tracker.Leave(0, Id, _ => false);
+        for (var i = 1; i < 5; i++) Type(Id, Id, second * i);
+        Type(Pin, Pin, second * 5);
+        Key(Pin);
+        Assert.Equal(["PIN=●●●●@" + second * 5], log);
     }
 
     [Theory]
@@ -198,7 +218,7 @@ public class TypingTrackerTests
         Type(Option, Option, 2);
         values["ID"] = "tok";
         if (vk != 0) Key(vk is 0x0D or 0x76 ? Option : null, vk); // 修飾キー付きでは欄を調べない
-        else { Add(tracker.Flush()); tracker.Leave(0, f => f == Id); }
+        else { Add(tracker.Flush()); tracker.Leave(0, Id, f => f == Id); }
         Type(Option, Option, 3);
         values["ID"] = "osaka";
         Key(Option);
@@ -216,7 +236,7 @@ public class TypingTrackerTests
         if (!plain) Type(Option, Option, 2);
         values["ID"] = "山田";
         if (vk != 0) Key(Id, vk);
-        else { Add(tracker.Flush()); tracker.Leave(0, _ => false); }
+        else { Add(tracker.Flush()); tracker.Leave(0, Id, _ => false); }
         values["ID"] = ""; // 登録されて空になる
         Type(Option, Option, 3); Key(Option);
         Type(Button, Button, 4); Key(Button);
@@ -291,6 +311,96 @@ public class TypingTrackerTests
         Assert.False(tracker.IsLeaving(Id, 4));
         Type(Id, Id, 4); Key(Id, 0x0D);
         Assert.Equal(["ID=120@1", "ID=120@4"], log);
+    }
+
+    [Fact]
+    public void 離れた部品がまだ見える間は_時間がたっても移っていないと決めない()
+    {
+        var later = Stopwatch.Frequency; // 1 秒後
+        values["ID"] = "A001";
+        Key(Id); // 打たずに Tab
+        Assert.True(tracker.MaybeLeft(Id));
+        Type(Id, Id, later);
+        Assert.True(tracker.MaybeLeft(Id));
+        Type(Pin, Pin, later + 1);
+        Assert.False(tracker.MaybeLeft(Id));
+
+        Key(Id, 0x0D); // 打たずに Enter
+        Assert.True(tracker.MaybeLeft(Id));
+        Key(Button);
+        Assert.True(tracker.MaybeLeft(Button));
+        tracker.Leave(0, Id, _ => false); // 打たずにほかの所をクリック
+        Assert.True(tracker.MaybeLeft(Id));
+        tracker.Stay(Id);
+        Assert.False(tracker.MaybeLeft(Id));
+        tracker.Leave(0, Button, _ => true); // ページの本体などは、中をクリックしても入力欄へ移りうる
+        Assert.True(tracker.MaybeLeft(Button));
+    }
+
+    [Fact]
+    public void 複数行の欄での改行では離れない()
+    {
+        values["ID"] = "a\nb";
+        Type(Id, Id, 1);
+        Assert.False(tracker.Pass(Id, 0x0D, 0));
+        Assert.False(tracker.Pass(Name with { IsMultiline = true }, 0x0D, 0));
+        Assert.False(tracker.MaybeLeft(Id));
+        Assert.True(tracker.Pass(Id, 0x09, 0));
+    }
+
+    [Fact]
+    public void 編集欄を使い回す表で_矢印で隣のセルへ移っても_どれも残る()
+    {
+        var cell = Cell with { IsOption = true };
+        values["セル"] = "";
+        List<bool> cells = [];
+        void Add2(TypedInput? t) { Add(t); if (t != null) cells.Add(t.NewCell); }
+        values["ID"] = "100"; Type(cell, Id, 1); Type(Id, Id, 2); Add2(tracker.MoveRow());
+        values["ID"] = "2"; Type(cell, cell, 3); Type(Id, Id, 4); Add2(tracker.Flush()); // 手を止めた
+        values["ID"] = "200"; Type(Id, Id, 5); Add2(tracker.MoveRow());
+        Assert.Equal(["ID=100@1", "ID=2@4", "ID=200@5"], log);
+        Assert.Equal([true, true, false], cells);
+        Add(tracker.MoveRow());
+        tracker.Leave(0, Id);
+        Type(Name, Name, 6);
+        values["氏名"] = "a";
+        Assert.Null(tracker.MoveRow()); // ふつうの欄では、候補を選ぶ矢印などで区切らない
+    }
+
+    [Fact]
+    public void 編集欄が開いたまま矢印で隣のセルへ移っても_別の入力になる()
+    {
+        List<TypedInput?> all = [];
+        values["ID"] = "1"; Type(Cell, Id, 1); all.Add(tracker.MoveRow());
+        values["ID"] = "2"; Type(Id, Id, 2); all.Add(tracker.MoveRow());
+        values["ID"] = "3"; Type(Id, Id, 3); all.Add(tracker.Type(Name, Name, 4)); // 別の欄へ移っても印は残る
+        Assert.Equal([("1", true), ("2", true), ("3", true)], all.Select(t => (t!.Value, t.NewCell)));
+    }
+
+    [Fact]
+    public void セルの編集欄で候補を選ぶ矢印では区切らない()
+    {
+        Type(Cell, Id, 1);
+        (values["ID"], opened) = ("tok", Id);
+        Assert.Null(tracker.MoveRow());
+        values["ID"] = "tokyo";
+        Key(Id, 0x0D);
+        Assert.Equal(["ID=tokyo@1"], log);
+    }
+
+    [Fact]
+    public void 日本語入力の確定では_値が変わったときだけ残る()
+    {
+        values["ID"] = "既定";
+        tracker.Confirm(Id, 1); // 打っていない
+        Add(tracker.Flush());
+        Type(Id, Id, 2);
+        values["ID"] = "かんじ";
+        Add(tracker.Flush());
+        tracker.Confirm(Id, 3); Add(tracker.Flush());
+        values["ID"] = "漢字";
+        tracker.Confirm(Id, 4); Add(tracker.Flush());
+        Assert.Equal(["ID=かんじ@2", "ID=漢字@4"], log);
     }
 
     [Fact]
