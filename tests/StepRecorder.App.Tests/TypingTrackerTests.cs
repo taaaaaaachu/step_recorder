@@ -153,4 +153,16 @@ public class TypingTrackerTests
         Type(Name, Option, 2); Key(Option);
         Assert.Equal(["氏名=山田@1"], log);
     }
+
+    [Fact]
+    public void 候補を選んだまま_全部選んで打ち直しても残る()
+    {
+        Type(Id, Option, 1);
+        values["ID"] = "tok";
+        Add(tracker.Flush()); // Ctrl+A では欄を離れない(KeyClassifier.EditsInPlace)
+        Type(Option, Option, 2);
+        values["ID"] = "osaka";
+        Key(Option);
+        Assert.Equal(["ID=tok@1", "ID=osaka@2"], log);
+    }
 }

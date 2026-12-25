@@ -457,7 +457,7 @@ sealed class RecorderEngine
         if (kind == KeyKind.Shortcut)
         {
             Flush();
-            typing.Pass(field);
+            if (!KeyClassifier.EditsInPlace(vk, ctrl, alt, win)) typing.Pass(field);
             AddOperation(new Operation { Kind = OperationKind.KeyPress, Keys = name, Time = time }, pressed);
         }
         else if (kind == KeyKind.Typing)
