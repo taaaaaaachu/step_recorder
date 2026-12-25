@@ -279,4 +279,25 @@ public class TypingTrackerTests
         Type(Pin, Button, 3); Key(Button); // 次のチェックボックスを Space で押す
         Assert.Equal(["氏名=山田@2"], log);
     }
+
+    [Fact]
+    public void 編集欄を使い回す表に同じ値を続けて打っても_どちらも残り_離れる途中とみなさない()
+    {
+        var cell = Cell with { IsOption = true }; // DataItem
+        values["セル"] = "";
+        values["ID"] = "120";
+        Type(cell, Id, 1); Type(Id, Id, 2); Key(Id, 0x0D);
+        Type(cell, cell, 3);
+        Assert.False(tracker.IsLeaving(Id, 4));
+        Type(Id, Id, 4); Key(Id, 0x0D);
+        Assert.Equal(["ID=120@1", "ID=120@4"], log);
+    }
+
+    [Fact]
+    public void 離れる途中の候補の項目が見えても_まだ離れる途中とみなす()
+    {
+        Type(Id, Id, 1); Key(Id);
+        Type(Option, Option, 2);
+        Assert.True(tracker.IsLeaving(Id, 3));
+    }
 }

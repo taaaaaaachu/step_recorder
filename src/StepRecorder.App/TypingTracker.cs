@@ -25,6 +25,8 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
     /// <summary>文字を打った。field は押した直後の欄、now は処理するときの欄。打つ間に別の欄へ移っていれば、前の欄の入力を返す。</summary>
     public TypedInput? Type(FocusedField? field, FocusedField? now, long pressed)
     {
+        // 離れたあとに別の部品が見えたら、移り終わっている(編集欄を使い回す表では、次のセルでも同じ欄になる)。候補の項目は、離れる途中の一覧かもしれない
+        if (field is { Id: not "" } && field.Id != left.Id && pressed > left.At && (!field.IsOption || value(field) != null)) left = ("", 0);
         TypedInput? done = null;
         if (typing != null && field is { IsInput: true } && field.Differs(typing)) // 候補の項目などへ移っただけなら、元の欄のまま
         {
