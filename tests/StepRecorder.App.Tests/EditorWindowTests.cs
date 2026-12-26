@@ -136,7 +136,7 @@ public class EditorWindowTests
     }
 
     [DesktopFact]
-    public void シークバーの番号でステップを選び_端をつかんで区間を変えられる() => InDir(UsesSeekBars);
+    public void シークバーの目印に吸い付き_端をつかんで区間を変えられる() => InDir(UsesSeekBars);
 
     static void UsesSeekBars(string dir)
     {
@@ -147,25 +147,24 @@ public class EditorWindowTests
         With(dir, session, w =>
         {
             var (bar, clip, list) = (El<SeekBar>(w, "TimeSlider"), El<SeekBar>(w, "ClipSlider"), El<ListBox>(w, "Steps"));
-            bar.Look = clip.Look = SeekBarLook.Pins;
-            Pump();
             void Drag(SeekBar b, double from, double to, double grab)
             {
-                var y = b.Band().Top + b.Band().Height / 2;
+                var y = SeekBar.BandTop + SeekBar.BandHeight / 2;
                 b.Press(new(b.X(from) + grab, y));
                 b.MoveTo(new(b.X(to) + grab, y));
-                b.Release(new(b.X(to) + grab, y));
+                b.Release();
                 b.HideBubble();
                 Pump();
             }
             Assert.Equal([2, 3, 1], bar.Markers.Select(m => m.Number)); // 時刻の順
-            bar.Value = 9;
+            list.SelectedIndex = 2;
             Pump();
-            bar.Press(new(bar.X(5), 13));
-            bar.Release(new(bar.X(5), 13));
+            Assert.Equal((5.0, 3), (bar.Value, bar.SelectedMarker));
+            bar.Press(new(bar.X(2) + 3, 40));
+            bar.Release();
+            bar.HideBubble();
             Pump();
-            Assert.Equal((2, 5.0, 3), (list.SelectedIndex, bar.Value, bar.SelectedMarker));
-            Assert.Equal(200, El<FrameworkElement>(w, "Stage").Width); // 動画ではなくステップの画像
+            Assert.Equal((2.0, 2), (bar.Value, list.SelectedIndex)); // シークだけで、選んでいるステップは変えない
 
             // 全編の区間は、2 つそろうと端をつかめる
             void Press(string text) => Buttons(w).First(b => b.Content as string == text).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
@@ -222,10 +221,10 @@ public class EditorWindowTests
         With(dir, session, w =>
         {
             var clip = El<SeekBar>(w, "ClipSlider");
-            var y = clip.Band().Top + clip.Band().Height / 2;
+            var y = SeekBar.BandTop + SeekBar.BandHeight / 2;
             clip.Press(new(clip.X(clip.SelectionEnd) + 4, y));
             clip.MoveTo(new(0, y));
-            clip.Release(new(0, y));
+            clip.Release();
             clip.HideBubble();
             Pump();
             Assert.Equal(0.8, session.Steps[0].VideoEnd!.Value.TotalSeconds, 3);

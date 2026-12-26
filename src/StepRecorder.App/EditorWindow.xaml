@@ -144,7 +144,7 @@
                     <!-- シークバーは左右いっぱい。スクロールバーは常に出す(拡大したときに高さが変わると、押しているボタンが動いてしまう) -->
                     <ScrollViewer x:Name="TimeScroller" HorizontalScrollBarVisibility="Visible" VerticalScrollBarVisibility="Disabled" Focusable="False"
                                   SizeChanged="TimeScroller_SizeChanged" PreviewMouseWheel="TimeScroller_PreviewMouseWheel">
-                        <app:SeekBar x:Name="TimeSlider" AutomationProperties.AutomationId="TimeSlider" MarkerClicked="TimeSlider_MarkerClicked" RangeChanged="TimeSlider_RangeChanged"
+                        <app:SeekBar x:Name="TimeSlider" AutomationProperties.AutomationId="TimeSlider" RangeChanged="TimeSlider_RangeChanged"
                                 Margin="0,0,0,12" SmallChange="0.1" LargeChange="1" ValueChanged="TimeSlider_ValueChanged" Thumb.DragCompleted="TimeSlider_DragCompleted" PreviewKeyDown="TimeSlider_PreviewKeyDown"/>
                     </ScrollViewer>
                     <DockPanel Margin="0,6,0,0">

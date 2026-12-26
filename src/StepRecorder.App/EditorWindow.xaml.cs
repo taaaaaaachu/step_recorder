@@ -77,7 +77,7 @@ public partial class EditorWindow : Window, ISessionGuard
         this.dir = dir;
         dirty = unsaved;
         savedFiles = FilesOf(session);
-        Title = $"step_recorder 編集 — {dir} — シークバー案: {SeekBar.LookName(SeekBar.BuildLook)}";
+        Title = $"step_recorder 編集 — {dir}";
         loading = true;
         Group.SelectedIndex = (int)mode;
         foreach (var speed in PlaybackSpeed.Choices) SpeedBox.Items.Add(PlaybackSpeed.Label(speed));
@@ -755,7 +755,6 @@ public partial class EditorWindow : Window, ISessionGuard
         fullSize = (info.Width, info.Height);
         TimeSlider.SetVideo(FullPath(v.File), info.Width, info.Height);
         TimeSlider.MinRange = 1.0 / (RecordedFps(v.File) ?? FrameRate.Default);
-        TimeSlider.Activity = ActivityOf(v.Keys, v.Mouse);
         ClearRange();
         loading = true;
         FullVideoBox.SelectedItem = FullVideoBox.Items.Cast<ComboBoxItem>().First(i => i.Tag == v);
@@ -830,19 +829,6 @@ public partial class EditorWindow : Window, ISessionGuard
         s.Trigger == CaptureTrigger.Click && s.Operations.Find(o => o.Kind == OperationKind.Click)?.Button is { } button
             ? MouseOverlayDrawing.ColorOf(button switch { Core.MouseButton.Right => MouseAction.Right, Core.MouseButton.Middle => MouseAction.Middle, _ => MouseAction.Left })
             : PlainMarker;
-
-    static IReadOnlyList<double> ActivityOf(IReadOnlyList<KeyStroke>? keys, IReadOnlyList<MouseStroke>? mouse) =>
-        [.. (keys ?? []).Select(k => k.Time.TotalSeconds), .. (mouse ?? []).Select(m => m.Time.TotalSeconds)];
-
-    /// <summary>目印を押したら、そのステップを選ぶ。</summary>
-    void TimeSlider_MarkerClicked(int number)
-    {
-        if (number < 1 || number > session.Steps.Count) return;
-        var step = session.Steps[number - 1];
-        if (Current == step) { ShowStep(step); return; } // 選んだままシークしていても、そのステップへ戻る
-        Steps.SelectedItem = Steps.Items.OfType<StepView>().FirstOrDefault(v => v.Step == step);
-        if (Steps.SelectedItem is { } item) Steps.ScrollIntoView(item);
-    }
 
     void TimeSlider_RangeChanged(double? start, double? end)
     {
@@ -1040,9 +1026,7 @@ public partial class EditorWindow : Window, ISessionGuard
         ClipSlider.Minimum = IsFromFull(s) ? (s.CutStart ?? s.VideoStart ?? TimeSpan.Zero).TotalSeconds : 0;
         ClipSlider.SetVideo(FullPath(s.VideoFile), width, height);
         ClipSlider.MinRange = OneFrame.TotalSeconds;
-        var from = session.FullVideo(s.VideoFile);
-        var mouse = from != null ? from.Mouse : s.Mouse;
-        ClipSlider.Activity = ActivityOf(from != null ? from.Keys : s.Keys, mouse);
+        var mouse = session.FullVideo(s.VideoFile) is { } from ? from.Mouse : s.Mouse;
         ClipSlider.Markers = [.. (mouse ?? []).Where(m => !MouseOverlay.IsWheel(m.Action) && m.Time.TotalSeconds >= ClipSlider.Minimum && m.Time.TotalSeconds <= ClipSlider.Maximum)
             .Select(m => new SeekMarker(m.Time.TotalSeconds, 0, "", $"{ButtonName(m.Action)}クリック", MouseOverlayDrawing.ColorOf(m.Action)))];
         MoveClipSlider(s.VideoStart ?? TimeSpan.Zero);

@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -10,56 +9,22 @@ using Geometry = StepRecorder.Core.Geometry;
 
 namespace StepRecorder.App;
 
-/// <summary>シークバーの見た目。</summary>
-public enum SeekBarLook
-{
-    /// <summary>細いバーと、ステップの番号の付いた丸。</summary>
-    Pins,
-    /// <summary>動画のコマを並べた帯。</summary>
-    Film,
-    /// <summary>操作の多さの波形。</summary>
-    Wave,
-    /// <summary>画面ごとに色分けした帯。</summary>
-    Chapters,
-    /// <summary>触ると太くなる細い線。</summary>
-    Slim,
-}
-
-/// <summary>シークバーの目印。Number が 0 なら番号を出さず、押しても選べない。</summary>
+/// <summary>シークバーの目印。Number が 0 ならステップではなく、番号を出さず、吸い付かない。</summary>
 public sealed record SeekMarker(double Time, int Number, string Screen, string Text, Color Color);
 
-/// <summary>動画のシークバー。値は秒。使う区間(SelectionStart〜SelectionEnd)は両端をつかんで動かせる。</summary>
+/// <summary>動画のコマを並べた帯のシークバー。値は秒。使う区間(SelectionStart〜SelectionEnd)は両端をつかんで動かせる。</summary>
 public sealed class SeekBar : Slider
 {
     const double Inset = 12; // 両端の、時刻に当てない幅。App.xaml のつまみの幅の半分
     const double HandleWidth = 9, SnapDistance = 5, NearDistance = 8;
+    internal const double BandTop = 19, BandHeight = 45; // コマの帯。上は現在位置の時刻の場所
 
-    enum Drag { None, Seek, Start, End, Marker }
+    enum Drag { None, Seek, Start, End }
 
-    /// <summary>このビルドの見た目(ビルドの -p:SeekBarLook で決まる)。</summary>
-    public static readonly SeekBarLook BuildLook = Enum.TryParse<SeekBarLook>(
-        typeof(SeekBar).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>().FirstOrDefault(a => a.Key == "SeekBarLook")?.Value, out var look) ? look : SeekBarLook.Pins;
+    static readonly Brush AccentBrush = Fill(Color.FromRgb(0x25, 0x63, 0xEB)), InkBrush = Fill(Color.FromRgb(0x1F, 0x29, 0x37)), RailBrush = Fill(Color.FromRgb(0xD3, 0xD8, 0xE0)), RangeBrush = Fill(Color.FromRgb(0xF5, 0x9E, 0x0B)),
+        Veil = Fill(Color.FromArgb(0xB4, 0xFA, 0xFA, 0xFA)), Ghost = Fill(Color.FromArgb(0x80, 0x1F, 0x29, 0x37)), CellEdge = Fill(Color.FromArgb(0x60, 0xFF, 0xFF, 0xFF));
 
-    public static string LookName(SeekBarLook look) => look switch
-    {
-        SeekBarLook.Pins => "番号ピン",
-        SeekBarLook.Film => "フィルム",
-        SeekBarLook.Wave => "波形",
-        SeekBarLook.Chapters => "画面の色分け",
-        _ => "細い線",
-    };
-
-    static readonly Color Accent = Color.FromRgb(0x25, 0x63, 0xEB), Ink = Color.FromRgb(0x1F, 0x29, 0x37), Rail = Color.FromRgb(0xD3, 0xD8, 0xE0), RangeColor = Color.FromRgb(0xF5, 0x9E, 0x0B);
-    static readonly Color[] ChapterColors =
-    [
-        Color.FromRgb(0x3B, 0x82, 0xF6), Color.FromRgb(0x10, 0xB9, 0x81), Color.FromRgb(0xA8, 0x55, 0xF7), Color.FromRgb(0xEC, 0x48, 0x99),
-        Color.FromRgb(0x06, 0xB6, 0xD4), Color.FromRgb(0x84, 0xCC, 0x16), Color.FromRgb(0x63, 0x66, 0xF1), Color.FromRgb(0xF9, 0x73, 0x16),
-    ];
-    static readonly Brush AccentBrush = Fill(Accent), InkBrush = Fill(Ink), RailBrush = Fill(Rail), RangeBrush = Fill(RangeColor), Veil = Fill(Color.FromArgb(0xB4, 0xFA, 0xFA, 0xFA)), Ghost = Fill(Color.FromArgb(0x80, 0x1F, 0x29, 0x37));
-
-    SeekBarLook look;
     IReadOnlyList<SeekMarker> markers = [];
-    IReadOnlyList<double> activity = [];
     int selectedMarker;
 
     FrameStrip? frames;
@@ -70,20 +35,13 @@ public sealed class SeekBar : Slider
     Drag drag;
     double grab; // つかんだ所と端のずれ
     (double Start, double End) before;
-    int pressedMarker;
     double? hover; // マウスの X。離れていれば null
-    Point hoverAt;
-    readonly List<(Rect Area, IReadOnlyList<int> Numbers)> pins = []; // 描いた丸の場所
-    double[] density = [];
-    (double Min, double Max, double Bin)? densityKey; // density を計算したときの範囲。null なら計算し直す
 
     readonly Popup bubble;
     readonly Image bubbleImage = new() { Stretch = Stretch.Uniform, Margin = new(0, 0, 0, 5) };
     readonly TextBlock bubbleTime = new() { FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center };
     readonly TextBlock bubbleText = new() { TextTrimming = TextTrimming.CharacterEllipsis, HorizontalAlignment = HorizontalAlignment.Center };
 
-    /// <summary>番号の付いた目印が押された。</summary>
-    public event Action<int>? MarkerClicked;
     /// <summary>使う区間の端を動かし終えた。動かさなかった方は null。</summary>
     public event Action<double?, double?>? RangeChanged;
 
@@ -93,7 +51,8 @@ public sealed class SeekBar : Slider
     public SeekBar()
     {
         IsMoveToPointEnabled = true;
-        FocusVisualStyle = null; // つまみの輪で示す
+        Height = 68;
+        FocusVisualStyle = null; // 現在位置の時刻の色で示す
         var text = new StackPanel { MaxWidth = 240 };
         foreach (var e in new UIElement[] { bubbleImage, bubbleTime, bubbleText }) text.Children.Add(e);
         foreach (var t in new[] { bubbleTime, bubbleText }) t.Foreground = Brushes.White;
@@ -102,38 +61,19 @@ public sealed class SeekBar : Slider
             AllowsTransparency = true, IsHitTestVisible = false, Placement = PlacementMode.Relative, PlacementTarget = this,
             Child = new Border { Background = Fill(Color.FromArgb(0xF0, 0x1F, 0x29, 0x37)), CornerRadius = new(6), Padding = new(6, 5, 6, 5), Child = text },
         };
-        Look = BuildLook;
         Loaded += (_, _) => Follow(FindScroller());
         Unloaded += (_, _) => Follow(null);
         IsVisibleChanged += (_, _) => { if (!IsVisible) HideBubble(); };
-    }
-
-    public SeekBarLook Look
-    {
-        get => look;
-        set
-        {
-            look = value;
-            Height = value switch { SeekBarLook.Pins => 46, SeekBarLook.Film => 68, SeekBarLook.Wave => 54, SeekBarLook.Chapters => 48, _ => 28 };
-            InvalidateVisual();
-        }
     }
 
     /// <summary>目印(時刻順にして持つ)。</summary>
     public IReadOnlyList<SeekMarker> Markers
     {
         get => markers;
-        set { markers = [.. value.OrderBy(m => m.Time)]; densityKey = null; InvalidateVisual(); }
+        set { markers = [.. value.OrderBy(m => m.Time)]; InvalidateVisual(); }
     }
 
-    /// <summary>操作のあった時刻。波形にする。</summary>
-    public IReadOnlyList<double> Activity
-    {
-        get => activity;
-        set { activity = value; densityKey = null; InvalidateVisual(); }
-    }
-
-    /// <summary>選んでいる目印の番号。</summary>
+    /// <summary>選んでいる目印の番号。大きく描く。</summary>
     public int SelectedMarker
     {
         get => selectedMarker;
@@ -169,7 +109,7 @@ public sealed class SeekBar : Slider
     internal double X(double time) => Geometry.TrackX((time - Minimum) / Span, Math.Max(ActualWidth, 2 * Inset + 1), Inset);
     double TimeAt(double x) => Math.Clamp(Minimum + (x - Inset) * SecondsPerPixel, Minimum, Maximum);
     double Snapped(double x) =>
-        look == SeekBarLook.Slim ? TimeAt(x) : Math.Clamp(SeekBarMath.Snap(TimeAt(x), markers.Where(m => m.Number > 0).Select(m => m.Time), SnapDistance * SecondsPerPixel), Minimum, Maximum);
+        Math.Clamp(SeekBarMath.Snap(TimeAt(x), markers.Where(m => m.Number > 0).Select(m => m.Time), SnapDistance * SecondsPerPixel), Minimum, Maximum);
 
     /// <summary>見えている範囲(拡大するととても広くなるので、描くのはここだけにする)。</summary>
     (double Left, double Right) Seen()
@@ -200,10 +140,7 @@ public sealed class SeekBar : Slider
     (Rect Start, Rect End)? Handles()
     {
         if (!IsSelectionRangeEnabled) return null;
-        var (top, height) = Band();
-        var tall = Math.Max(height + 6, 18); // 細いバーでもつかめる高さ
-        var y = top + (height - tall) / 2;
-        return (new(X(SelectionStart) - HandleWidth, y, HandleWidth, tall), new(X(SelectionEnd), y, HandleWidth, tall));
+        return (new(X(SelectionStart) - HandleWidth, BandTop - 3, HandleWidth, BandHeight + 6), new(X(SelectionEnd), BandTop - 3, HandleWidth, BandHeight + 6));
     }
 
     Drag HandleAt(Point p)
@@ -226,20 +163,11 @@ public sealed class SeekBar : Slider
     internal void Press(Point p)
     {
         before = (SelectionStart, SelectionEnd);
-        pressedMarker = PinAt(p);
         var over = HandleAt(p);
-        drag = pressedMarker > 0 ? Drag.Marker : over != Drag.None ? over : Drag.Seek;
+        drag = over != Drag.None ? over : Drag.Seek;
         grab = drag switch { Drag.Start => p.X - X(SelectionStart), Drag.End => p.X - X(SelectionEnd), _ => 0 };
         if (drag == Drag.Seek) Value = Snapped(p.X);
         InvalidateVisual();
-    }
-
-    int PinAt(Point p)
-    {
-        if (pins.FirstOrDefault(h => h.Area.Contains(p)).Numbers is not { } numbers) return 0;
-        // まとめた丸は、押すたびに中のものを順に選ぶ
-        var i = numbers.ToList().IndexOf(selectedMarker);
-        return numbers[(i + 1) % numbers.Count];
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -252,8 +180,8 @@ public sealed class SeekBar : Slider
     {
         if (drag == Drag.Seek) Value = Snapped(p.X);
         else if (drag is Drag.Start or Drag.End) DragRange(p.X - grab);
-        Cursor = PinAt(p) > 0 ? Cursors.Hand : drag is Drag.Start or Drag.End || drag == Drag.None && HandleAt(p) != Drag.None ? Cursors.SizeWE : null;
-        (hover, hoverAt) = (p.X, p);
+        Cursor = drag is Drag.Start or Drag.End || drag == Drag.None && HandleAt(p) != Drag.None ? Cursors.SizeWE : null;
+        hover = p.X;
         ShowBubble();
         InvalidateVisual();
     }
@@ -273,16 +201,15 @@ public sealed class SeekBar : Slider
         base.OnMouseLeftButtonUp(e);
         if (drag == Drag.None) return;
         e.Handled = true;
-        Release(e.GetPosition(this));
+        Release();
     }
 
-    internal void Release(Point p)
+    internal void Release()
     {
-        var (done, pressed, range) = (drag, pressedMarker, (Start: SelectionStart, End: SelectionEnd));
+        var (done, range) = (drag, (Start: SelectionStart, End: SelectionEnd));
         drag = Drag.None; // 先に終えておき、マウスを放したときに区間を戻さない
         ReleaseMouseCapture();
-        if (done == Drag.Marker) { if (PinAt(p) == pressed) MarkerClicked?.Invoke(pressed); }
-        else if (done == Drag.Start && range.Start != before.Start) RangeChanged?.Invoke(range.Start, null);
+        if (done == Drag.Start && range.Start != before.Start) RangeChanged?.Invoke(range.Start, null);
         else if (done == Drag.End && range.End != before.End) RangeChanged?.Invoke(null, range.End);
         RaiseEvent(new DragCompletedEventArgs(0, 0, false) { RoutedEvent = Thumb.DragCompletedEvent });
         InvalidateVisual();
@@ -326,15 +253,11 @@ public sealed class SeekBar : Slider
     void ShowBubble()
     {
         if (hover is not { } x) return;
-        var moving = drag is Drag.Seek or Drag.Start or Drag.End;
+        var moving = drag != Drag.None;
         if (moving) x = X(Value); // 吸い付きや区間の限界も入れた、実際に決まる時刻を出す
         var time = moving ? Value : TimeAt(x);
         bubbleTime.Text = TimeText.Position(TimeSpan.FromSeconds(time));
-        var pin = moving ? null : pins.FirstOrDefault(h => h.Area.Contains(hoverAt)).Numbers;
-        var near = pin != null ? markers.First(m => m.Number == (pin.Contains(selectedMarker) ? selectedMarker : pin[0])) : NearMarker(x);
-        var text = look == SeekBarLook.Slim ? ""
-            : near != null ? string.Join("\n", new[] { near.Number > 0 ? $"{near.Number}. {near.Screen}" : near.Screen, near.Text }.Where(s => s != ""))
-            : look == SeekBarLook.Chapters ? ChapterList().LastOrDefault(c => c.Start <= time)?.Name ?? "" : "";
+        var text = NearMarker(x) is { } near ? string.Join("\n", new[] { near.Number > 0 ? $"{near.Number}. {near.Screen}" : near.Screen, near.Text }.Where(s => s != "")) : "";
         bubbleText.Text = text;
         bubbleText.Visibility = text == "" ? Visibility.Collapsed : Visibility.Visible;
         ShowBubbleFrame();
@@ -349,7 +272,7 @@ public sealed class SeekBar : Slider
     void ShowBubbleFrame()
     {
         if (hover == null) return;
-        var show = look != SeekBarLook.Slim && drag == Drag.None && frames != null;
+        var show = drag == Drag.None && frames != null;
         bubbleImage.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (!show) return;
         (bubbleImage.Width, bubbleImage.Height) = aspect >= 16.0 / 9 ? (208.0, 208 / aspect) : (117 * aspect, 117.0); // 読めるまでも場所を取り、吹き出しが動かないようにする
@@ -359,19 +282,6 @@ public sealed class SeekBar : Slider
     }
 
     // ---- 描く ----
-
-    /// <summary>バーの本体の上端と高さ。区間の端もここに合わせる。</summary>
-    internal (double Top, double Height) Band() => look switch
-    {
-        SeekBarLook.Pins => Thick(34, 4, 8),
-        SeekBarLook.Film => (19, 45),
-        SeekBarLook.Wave => (4, 38),
-        SeekBarLook.Chapters => Thick(28, 10, 14),
-        _ => Thick(14, 3, 8),
-    };
-
-    bool Active => hover != null || drag != Drag.None || IsKeyboardFocused;
-    (double, double) Thick(double center, double rest, double active) => Active ? (center - active / 2, active) : (center - rest / 2, rest);
 
     protected override void OnPropertyChanged(DependencyPropertyChangedEventArgs e)
     {
@@ -383,34 +293,18 @@ public sealed class SeekBar : Slider
     protected override void OnRender(DrawingContext dc)
     {
         dc.DrawRectangle(Brushes.Transparent, null, new(RenderSize)); // どこを押しても受け取る
-        pins.Clear();
         if (ActualWidth <= 2 * Inset) return;
         var (left, right) = Seen();
-        var (top, height) = Band();
         var (from, to, head) = (X(Minimum), X(Maximum), X(Value));
-        switch (look)
-        {
-            case SeekBarLook.Film: DrawFilm(dc, left, right, top, height); break;
-            case SeekBarLook.Wave: DrawWave(dc, left, right, top, height, head); break;
-            case SeekBarLook.Chapters: DrawChapters(dc, left, right, top, height, head); break;
-            default:
-                Bar(dc, RailBrush, from, to, top, height);
-                if (head > from) Bar(dc, AccentBrush, from, head, top, height);
-                break;
-        }
-        if (IsSelectionRangeEnabled) DrawRange(dc, from, to, top, height);
-        DrawMarkers(dc, left, right, top, height);
-        if (hover is { } x && drag == Drag.None && x >= from && x <= to) dc.DrawRectangle(Ghost, null, new(x - 0.5, top - 2, 1, height + 4));
-        DrawHead(dc, left, right, top, height, head);
+        DrawFilm(dc, left, right, from, to);
+        if (IsSelectionRangeEnabled) DrawRange(dc, from, to);
+        DrawMarkers(dc, left, right);
+        if (hover is { } x && drag == Drag.None && x >= from && x <= to) dc.DrawRectangle(Ghost, null, new(x - 0.5, BandTop - 2, 1, BandHeight + 4));
+        DrawHead(dc, left, right, head);
         DrawHandles(dc); // 区間の頭にいるつまみに隠れないよう、最後に描く
     }
 
-    static void Bar(DrawingContext dc, Brush brush, double from, double to, double top, double height)
-    {
-        if (to > from) dc.DrawRoundedRectangle(brush, null, new(from, top, to - from, height), height / 2, height / 2);
-    }
-
-    double CellWidth(double height) => Math.Max(24, height * aspect);
+    double CellWidth => Math.Max(24, BandHeight * aspect);
 
     TimeSpan CellTime(int i, double cell)
     {
@@ -426,86 +320,37 @@ public sealed class SeekBar : Slider
     {
         if (frames == null) return;
         var want = new List<TimeSpan>();
-        if (hover != null && drag == Drag.None && look != SeekBarLook.Slim) want.Add(BubbleFrameTime());
-        if (look == SeekBarLook.Film)
-        {
-            var (left, right) = Seen();
-            var cell = CellWidth(Band().Height);
-            var (first, last) = Cells(left, right, cell);
-            for (var i = first; i <= last; i++) want.Add(CellTime(i, cell));
-        }
+        if (hover != null && drag == Drag.None) want.Add(BubbleFrameTime());
+        var (left, right) = Seen();
+        var cell = CellWidth;
+        var (first, last) = Cells(left, right, cell);
+        for (var i = first; i <= last; i++) want.Add(CellTime(i, cell));
         frames.Want(want);
     }
 
-    void DrawFilm(DrawingContext dc, double left, double right, double top, double height)
+    void DrawFilm(DrawingContext dc, double left, double right, double from, double to)
     {
-        var (from, to) = (X(Minimum), X(Maximum));
-        dc.PushClip(new RectangleGeometry(new(from, top, to - from, height), 5, 5));
-        dc.DrawRectangle(RailBrush, null, new(Math.Max(from, left), top, Math.Max(0, Math.Min(to, right) - Math.Max(from, left)), height));
-        var cell = CellWidth(height);
+        dc.PushClip(new RectangleGeometry(new(from, BandTop, to - from, BandHeight), 5, 5));
+        dc.DrawRectangle(RailBrush, null, new(Math.Max(from, left), BandTop, Math.Max(0, Math.Min(to, right) - Math.Max(from, left)), BandHeight));
+        var cell = CellWidth;
         var (first, last) = Cells(left, right, cell);
         for (var i = first; i <= last; i++)
         {
-            var area = new Rect(from + i * cell, top, cell, height);
+            var area = new Rect(from + i * cell, BandTop, cell, BandHeight);
             if (frames?.Nearest(CellTime(i, cell)) is { } image) dc.DrawImage(image, area);
-            dc.DrawRectangle(Fill(Color.FromArgb(0x60, 0xFF, 0xFF, 0xFF)), null, new(area.Right - 0.5, top, 1, height));
+            dc.DrawRectangle(CellEdge, null, new(area.Right - 0.5, BandTop, 1, BandHeight));
         }
         dc.Pop();
         RequestFrames();
     }
 
-    void DrawWave(DrawingContext dc, double left, double right, double top, double height, double head)
-    {
-        const double Step = 5, Width = 3;
-        var bin = Math.Max(Step * SecondsPerPixel, 0.5);
-        if (densityKey != (Minimum, Maximum, bin))
-        {
-            density = SeekBarMath.Density(activity.Count > 0 ? activity : markers.Select(m => m.Time), Minimum, Maximum, bin); // 操作の記録が無い動画では、ステップの多さにする
-            densityKey = (Minimum, Maximum, bin);
-        }
-        var to = X(Maximum);
-        for (var i = Math.Max(0, (int)((left - Inset) / Step)); ; i++)
-        {
-            var x = Inset + i * Step;
-            if (x + Width > Math.Min(to, right)) break;
-            var h = Math.Max(3, height * SeekBarMath.Sample(density, (x + Width / 2 - Inset) * SecondsPerPixel / bin));
-            dc.DrawRoundedRectangle(x + Width / 2 <= head ? AccentBrush : RailBrush, null, new(x, top + height - h, Width, h), 1.5, 1.5);
-        }
-    }
-
-    IReadOnlyList<SeekBarMath.Chapter> ChapterList() =>
-        SeekBarMath.Chapters(markers.Where(m => m.Number > 0).Select(m => (m.Time, m.Screen)), Minimum, Maximum);
-
-    void DrawChapters(DrawingContext dc, double left, double right, double top, double height, double head)
-    {
-        var chapters = ChapterList();
-        var colors = new Dictionary<string, Color>();
-        foreach (var c in chapters)
-        {
-            if (!colors.TryGetValue(c.Name, out var color)) colors[c.Name] = color = ChapterColors[colors.Count % ChapterColors.Length];
-            var (x1, x2) = (X(c.Start), X(c.End));
-            if (c.End < Maximum) x2 = Math.Max(x1 + 1, x2 - 2); // 区切りのすき間
-            if (x2 < left || x1 > right) continue;
-            var area = new Rect(x1, top, x2 - x1, height);
-            dc.DrawRoundedRectangle(Fill(Color.FromArgb(0x55, color.R, color.G, color.B)), null, area, 3, 3);
-            if (head > x1) dc.DrawRoundedRectangle(Fill(color), null, new(x1, top, Math.Min(head, x2) - x1, height), 3, 3);
-            var (labelLeft, labelRight) = (Math.Max(x1, left), Math.Min(x2, right));
-            if (c.Name == "" || labelRight - labelLeft < 36) continue;
-            var label = Text(c.Name, 11, Fill(Color.FromRgb((byte)(color.R * 0.6), (byte)(color.G * 0.6), (byte)(color.B * 0.6))));
-            label.MaxTextWidth = labelRight - labelLeft - 4;
-            label.MaxLineCount = 1;
-            label.Trimming = TextTrimming.CharacterEllipsis;
-            dc.DrawText(label, new(labelLeft + 2, 2));
-        }
-    }
-
-    void DrawRange(DrawingContext dc, double from, double to, double top, double height)
+    void DrawRange(DrawingContext dc, double from, double to)
     {
         var (a, b) = (X(SelectionStart), X(SelectionEnd));
-        if (a > from) dc.DrawRectangle(Veil, null, new(from - 1, top - 1, a - from + 1, height + 2));
-        if (b < to) dc.DrawRectangle(Veil, null, new(b, top - 1, to - b + 1, height + 2));
-        dc.DrawRectangle(RangeBrush, null, new(a, top - 3, Math.Max(0, b - a), 2));
-        dc.DrawRectangle(RangeBrush, null, new(a, top + height + 1, Math.Max(0, b - a), 2));
+        if (a > from) dc.DrawRectangle(Veil, null, new(from - 1, BandTop - 1, a - from + 1, BandHeight + 2));
+        if (b < to) dc.DrawRectangle(Veil, null, new(b, BandTop - 1, to - b + 1, BandHeight + 2));
+        dc.DrawRectangle(RangeBrush, null, new(a, BandTop - 3, Math.Max(0, b - a), 2));
+        dc.DrawRectangle(RangeBrush, null, new(a, BandTop + BandHeight + 1, Math.Max(0, b - a), 2));
     }
 
     void DrawHandles(DrawingContext dc)
@@ -518,86 +363,34 @@ public sealed class SeekBar : Slider
         }
     }
 
-    void DrawMarkers(DrawingContext dc, double left, double right, double top, double height)
+    void DrawMarkers(DrawingContext dc, double left, double right)
     {
-        if (look == SeekBarLook.Pins)
-        {
-            DrawPins(dc, top);
-            foreach (var m in markers.Where(m => m.Number == 0)) Dot(m, 20, 3);
-            return;
-        }
         foreach (var m in markers)
         {
-            var (x, selected) = (X(m.Time), m.Number > 0 && m.Number == selectedMarker);
+            var x = X(m.Time);
             if (x < left - 10 || x > right + 10) continue;
-            switch (look)
-            {
-                case SeekBarLook.Film:
-                    dc.DrawRectangle(Fill(m.Color), null, new(x - 1, top, 2, height));
-                    Dot(m, top, selected ? 5 : 3.5);
-                    break;
-                case SeekBarLook.Wave: Dot(m, top + height + 7, selected ? 5 : 3); break;
-                case SeekBarLook.Chapters: Dot(m, 42, selected ? 5 : 3); break;
-                default: Dot(m, 24, selected ? 3.5 : 2); break;
-            }
-        }
-
-        void Dot(SeekMarker m, double y, double r)
-        {
-            if (X(m.Time) is var x && x >= left - 10 && x <= right + 10) dc.DrawEllipse(Fill(m.Color), new Pen(Brushes.White, 1), new(x, y), r, r);
+            var (fill, r) = (Fill(m.Color), m.Number > 0 && m.Number == selectedMarker ? 5 : 3.5);
+            dc.DrawRectangle(fill, null, new(x - 1, BandTop, 2, BandHeight));
+            dc.DrawEllipse(fill, new Pen(Brushes.White, 1), new(x, BandTop), r, r);
         }
     }
 
-    void DrawPins(DrawingContext dc, double barTop)
+    /// <summary>現在位置の線と、その上の時刻。</summary>
+    void DrawHead(DrawingContext dc, double left, double right, double head)
     {
-        const double Center = 13, R = 10;
-        var list = markers.Where(m => m.Number > 0).ToList();
-        foreach (var c in SeekBarMath.Clusters([.. list.Select(m => X(m.Time))], 2 * R + 3, 4 * R + 6))
-        {
-            var group = list.GetRange(c.First, c.Count);
-            var shown = group.Find(m => m.Number == selectedMarker) ?? group[0];
-            var selected = shown.Number == selectedMarker;
-            var label = Text(c.Count == 1 ? $"{shown.Number}" : $"{shown.Number} +{c.Count - 1}", 11, Brushes.White, FontWeights.SemiBold);
-            var x = X(group[0].Time);
-            var width = Math.Max(2 * R, label.Width + 10);
-            var area = new Rect(Math.Clamp(x - R, 0, Math.Max(0, ActualWidth - width)), Center - R, width, 2 * R);
-            dc.DrawRectangle(Fill(shown.Color), null, new(x - 0.75, Center, 1.5, barTop - Center));
-            if (selected) dc.DrawRoundedRectangle(InkBrush, null, Rect.Inflate(area, 2.5, 2.5), R + 2.5, R + 2.5);
-            dc.DrawRoundedRectangle(Fill(shown.Color), new Pen(Brushes.White, 1), area, R, R);
-            dc.DrawText(label, new(area.X + (width - label.Width) / 2, Center - label.Height / 2));
-            pins.Add((area, [.. group.Select(m => m.Number)]));
-        }
+        dc.DrawRectangle(Brushes.White, null, new(head - 2, BandTop - 2, 4, BandHeight + 4));
+        dc.DrawRectangle(InkBrush, null, new(head - 1, BandTop - 2, 2, BandHeight + 4));
+        if (head < left || head > right) return;
+        var text = Text(TimeText.Position(TimeSpan.FromSeconds(Value)));
+        var width = text.Width + 10;
+        var x = Math.Clamp(head - width / 2, left, Math.Max(left, right - width));
+        dc.DrawRoundedRectangle(IsKeyboardFocused ? AccentBrush : InkBrush, null, new(x, 0, width, 16), 4, 4);
+        dc.DrawText(text, new(x + 5, 8 - text.Height / 2));
     }
 
-    void DrawHead(DrawingContext dc, double left, double right, double top, double height, double head)
-    {
-        if (look is SeekBarLook.Film or SeekBarLook.Wave)
-        {
-            dc.DrawRectangle(Brushes.White, null, new(head - 2, top - 2, 4, height + 4));
-            dc.DrawRectangle(InkBrush, null, new(head - 1, top - 2, 2, height + 4));
-        }
-        if (look == SeekBarLook.Film)
-        {
-            var text = Text(TimeText.Position(TimeSpan.FromSeconds(Value)), 11, Brushes.White, FontWeights.SemiBold);
-            var width = text.Width + 10;
-            var x = Math.Clamp(head - width / 2, left, Math.Max(left, right - width));
-            if (head >= left && head <= right)
-            {
-                dc.DrawRoundedRectangle(IsKeyboardFocused ? AccentBrush : InkBrush, null, new(x, 0, width, 16), 4, 4);
-                dc.DrawText(text, new(x + 5, 8 - text.Height / 2));
-            }
-            return;
-        }
-        if (look == SeekBarLook.Wave) { dc.DrawEllipse(IsKeyboardFocused ? AccentBrush : InkBrush, new Pen(Brushes.White, 1.5), new(head, top), 4.5, 4.5); return; }
-        if (look == SeekBarLook.Slim && !Active) return;
-        var r = look == SeekBarLook.Slim ? 6 : 7;
-        if (IsKeyboardFocused) dc.DrawEllipse(Fill(Color.FromArgb(0x40, Accent.R, Accent.G, Accent.B)), null, new(head, top + height / 2), r + 4, r + 4);
-        dc.DrawEllipse(look == SeekBarLook.Chapters ? InkBrush : AccentBrush, new Pen(Brushes.White, 2), new(head, top + height / 2), r, r);
-    }
-
-    FormattedText Text(string text, double size, Brush brush, FontWeight? weight = null) =>
-        new(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface(FontFamily, FontStyles.Normal, weight ?? FontWeights.Normal, FontStretches.Normal),
-            size, brush, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+    FormattedText Text(string text) =>
+        new(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight, new Typeface(FontFamily, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal),
+            11, Brushes.White, VisualTreeHelper.GetDpi(this).PixelsPerDip);
 
     static SolidColorBrush Fill(Color color)
     {
