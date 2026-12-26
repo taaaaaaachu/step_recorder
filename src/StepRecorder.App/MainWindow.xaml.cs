@@ -278,12 +278,12 @@ public partial class MainWindow : Window
             var failed = File.Exists(log) && !loggedBefore;
             var kept = bar.Result is { HasContent: true };
             // 続けて記録では、新しく何も撮れなくても前の記録があるので、フォルダは消さずに編集画面に戻る
-            if (kept || existing != null) OpenEditor(bar.Result ?? SessionStore.Load(dir), dir, bar.Unsaved);
-            else
-            {
-                if (!failed && bar.LostSteps == 0) try { Directory.Delete(dir, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { } // 失敗したときは、理由(error.log)と書けたところまでを残す
-                Show();
-            }
+            var open = kept || existing != null;
+            // 失敗したときは、理由(error.log)と書けたところまでを残す
+            if (!open && !failed && bar.LostSteps == 0) try { Directory.Delete(dir, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            if (closed) return; // Windows の終了などで、アプリごと終わる
+            if (open) OpenEditor(bar.Result ?? SessionStore.Load(dir), dir, bar.Unsaved);
+            else Show();
             bar.Progress?.Finish();
             if (recordVideo && (bar.Result?.Videos.Count ?? 0) <= videosBefore) Fail($"録画できませんでした。理由はこのファイルに書いてあります:\n{log}");
             else if (!kept && failed) Fail($"記録できませんでした。理由はこのファイルに書いてあります:\n{log}");

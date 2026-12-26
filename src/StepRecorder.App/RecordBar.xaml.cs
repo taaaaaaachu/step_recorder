@@ -101,6 +101,7 @@ public partial class RecordBar : Window, ISessionGuard
         if (failed.Count > 0)
             MessageBox.Show($"ホットキーを登録できませんでした(他のアプリが使用中か、キー名が不正です): {string.Join(", ", failed)}\nバーのボタンは使えます。",
                 "step_recorder", MessageBoxButton.OK, MessageBoxImage.Warning);
+        if (new WindowInteropHelper(this).Handle == 0) return; // 知らせを出している間に、Windows の終了で閉じられた
         engine.Start();
         started = true;
     }
@@ -463,7 +464,7 @@ public partial class RecordBar : Window, ISessionGuard
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
         // Alt+F4 などで閉じられても記録は止めて残す。止め終えてから閉じる
-        if (Result == null)
+        if (started && Result == null)
         {
             e.Cancel = true;
             Stop_Click(this, new());
