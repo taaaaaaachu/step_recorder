@@ -1,4 +1,3 @@
-using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
@@ -11,15 +10,7 @@ namespace StepRecorder.App.Tests;
 /// <summary>アプリを起動せずに確かめられる、WPF の部品。</summary>
 public class WpfPartTests
 {
-    static void OnSta(Action test)
-    {
-        ExceptionDispatchInfo? error = null;
-        var t = new Thread(() => { try { test(); } catch (Exception e) { error = ExceptionDispatchInfo.Capture(e); } });
-        t.SetApartmentState(ApartmentState.STA);
-        t.Start();
-        Assert.True(t.Join(20000), "終わらない");
-        error?.Throw();
-    }
+    static void OnSta(Action test) => WpfThread.Run(test);
 
     [DesktopFact]
     public void ステップを切り替えたあとのCtrlZで_前のステップの文章に戻らない() => OnSta(() =>

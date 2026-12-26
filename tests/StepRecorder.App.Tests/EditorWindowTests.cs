@@ -1,6 +1,5 @@
 using System.IO;
 using System.Reflection;
-using System.Runtime.ExceptionServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -50,32 +49,27 @@ public class EditorWindowTests
         w.Close();
     }
 
-    // WPF の Application はプロセスに 1 つしか作れないので、1 つのテストで続けて確かめる
-    [DesktopFact]
-    public void 編集画面の選択と壊れた画像()
+    static void InDir(Action<string> test)
     {
-        var root = Path.Combine(Path.GetTempPath(), "sr-window-" + Guid.NewGuid());
-        ExceptionDispatchInfo? error = null;
-        var thread = new Thread(() =>
-        {
-            try
-            {
-                var app = new App();
-                app.InitializeComponent();
-                app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
-                KeepsStateAfterTextEdit(Path.Combine(root, "text"));
-                ShowsSelectionAfterRegrouping(Path.Combine(root, "group"));
-                ReturnsFromFullVideo(Path.Combine(root, "full"));
-                foreach (var length in new[] { 0, 60, -1 }) OpensWithBrokenImage(Path.Combine(root, "broken" + length), length);
-            }
-            catch (Exception e) { error = ExceptionDispatchInfo.Capture(e); }
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        Assert.True(thread.Join(60000), "終わらない");
-        error?.Throw();
-        Directory.Delete(root, true);
+        var dir = Path.Combine(Path.GetTempPath(), "sr-window-" + Guid.NewGuid());
+        WpfThread.Run(() => test(dir));
+        Directory.Delete(dir, true);
     }
+
+    [DesktopFact]
+    public void 説明を直した直後に枠を描き始めても取り消されない() => InDir(KeepsStateAfterTextEdit);
+
+    [DesktopFact]
+    public void まとめ方を変えても_選んだステップが見える() => InDir(ShowsSelectionAfterRegrouping);
+
+    [DesktopFact]
+    public void 全編の表示から抜けると_ステップの表示に戻る() => InDir(ReturnsFromFullVideo);
+
+    [DesktopTheory]
+    [InlineData(0)]
+    [InlineData(60)]
+    [InlineData(-1)]
+    public void 壊れた画像があっても開ける(int length) => InDir(dir => OpensWithBrokenImage(dir, length));
 
     /// <summary>説明を直した直後に枠を描き始めても取り消されず、選んだ枠も外れない。</summary>
     static void KeepsStateAfterTextEdit(string dir) => With(dir, Make(dir, 3), w =>
