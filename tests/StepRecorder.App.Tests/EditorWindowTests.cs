@@ -65,6 +65,7 @@ public class EditorWindowTests
                 app.ShutdownMode = ShutdownMode.OnExplicitShutdown;
                 KeepsStateAfterTextEdit(Path.Combine(root, "text"));
                 ShowsSelectionAfterRegrouping(Path.Combine(root, "group"));
+                ReturnsFromFullVideo(Path.Combine(root, "full"));
                 foreach (var length in new[] { 0, 60, -1 }) OpensWithBrokenImage(Path.Combine(root, "broken" + length), length);
             }
             catch (Exception e) { error = ExceptionDispatchInfo.Capture(e); }
@@ -110,6 +111,35 @@ public class EditorWindowTests
             Assert.True(y >= -1 && y + row.ActualHeight <= list.ActualHeight + 1, $"選んだステップが見えない: {y}");
         }
     });
+
+    /// <summary>全編の表示から抜けると、表示欄の大きさとボタンがステップのものに戻る。終わりまで見た全編は、先頭から再生し直す。</summary>
+    static void ReturnsFromFullVideo(string dir)
+    {
+        var session = Make(dir, 2);
+        foreach (var file in new[] { "video.mp4", "video-2.mp4" })
+        {
+            Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, file), 640, 480, Enumerable.Range(0, 45).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 15.0))))).GetAwaiter().GetResult();
+            session.Videos.Add(new() { File = file });
+        }
+        With(dir, session, w =>
+        {
+            var (slider, stage) = (El<Slider>(w, "TimeSlider"), El<FrameworkElement>(w, "Stage"));
+            Assert.Equal(200, stage.Width);
+            slider.Value = 1;
+            Pump();
+            Assert.Equal((640.0, Visibility.Visible), (stage.Width, El<CheckBox>(w, "KeysBox").Visibility));
+            El<ComboBox>(w, "FullVideoBox").SelectedIndex = 1;
+            Pump();
+            Assert.Equal((200.0, Visibility.Collapsed, Visibility.Visible), (stage.Width, El<CheckBox>(w, "KeysBox").Visibility, El<Image>(w, "Picture").Visibility));
+
+            slider.Value = slider.Maximum;
+            Pump();
+            El<Button>(w, "FullPlayButton").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Pump(600);
+            Assert.Equal(true, Field("fullPlaying").GetValue(w));
+            Assert.InRange(slider.Value, 0.1, 2);
+        });
+    }
 
     static void OpensWithBrokenImage(string dir, int length)
     {

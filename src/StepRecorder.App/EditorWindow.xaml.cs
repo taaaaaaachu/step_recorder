@@ -221,8 +221,7 @@ public partial class EditorWindow : Window
         LeaveVideoView();
         StopClip();
         ShowClipBar(s);
-        PlayButton.Visibility = SpeedBox.Visibility = FpsBox.Visibility = KeysBox.Visibility = MouseBox.Visibility = AudioBox.Visibility = s?.VideoFile != null ? Visibility.Visible : Visibility.Collapsed;
-        if (s?.VideoFile != null) ShowOverlayBoxes(s);
+        ShowStage(s);
         ToolAdd.IsEnabled = s?.VideoFile == null; // 動画には強調枠を付けない
         if (s?.VideoFile != null && ToolAdd.IsChecked == true) ToolSelect.IsChecked = true;
         if (s?.VideoTime is { } t && session.FullVideo(s.TimelineVideo) is { } v) // タイムラインもその全編のその時刻へ
@@ -231,10 +230,17 @@ public partial class EditorWindow : Window
             MoveSlider(t);
         }
         Picture.Source = s == null ? null : Load(s);
-        // 画像は撮影時のピクセル寸法で置き、ズームは拡大縮小の変換だけで行う。座標はそのまま画像内のピクセル
-        if (s != null) SetStageSize(s.ImageWidth, s.ImageHeight);
         if (fit) FitZoom();
         else Redraw();
+    }
+
+    /// <summary>表示欄の大きさと、動画のボタン・チェックをステップに合わせる。</summary>
+    void ShowStage(Step? s)
+    {
+        PlayButton.Visibility = SpeedBox.Visibility = FpsBox.Visibility = KeysBox.Visibility = MouseBox.Visibility = AudioBox.Visibility = s?.VideoFile != null ? Visibility.Visible : Visibility.Collapsed;
+        if (s?.VideoFile != null) ShowOverlayBoxes(s);
+        // 画像は撮影時のピクセル寸法で置き、ズームは拡大縮小の変換だけで行う。座標はそのまま画像内のピクセル
+        if (s != null) SetStageSize(s.ImageWidth, s.ImageHeight);
     }
 
     void Move(int delta)
@@ -795,6 +801,8 @@ public partial class EditorWindow : Window
         Player.Visibility = Visibility.Collapsed;
         HideOverlays();
         Picture.Visibility = Overlay.Visibility = Visibility.Visible;
+        ShowStage(Current);
+        if (fit) FitZoom();
     }
 
     void SetFullPlaying(bool playing)
@@ -895,6 +903,7 @@ public partial class EditorWindow : Window
     void FullPlay_Click(object sender, RoutedEventArgs e)
     {
         ShowVideoView();
+        if (!fullPlaying && TimeSlider.Value > TimeSlider.Maximum - 1.0 / (RecordedFps(full!.File) ?? FrameRate.Default)) TimeSlider.Value = 0; // 終わりまで見たら先頭から
         SetFullPlaying(!fullPlaying);
     }
 
