@@ -13,7 +13,7 @@ sealed record TypedInput(FocusedField Field, string Value, long Pressed, bool Ne
 sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?> suggesting)
 {
     static readonly TimeSpan LeaveTime = TimeSpan.FromSeconds(0.5); // 離れるキーやクリックから、フォーカスが移り終わるまでの余裕
-    static readonly TimeSpan FreezeTime = TimeSpan.FromSeconds(3); // 値で確かめられない部品で、アプリが固まって古いフォーカスを返しているかもしれないとみなす時間
+    static readonly TimeSpan FreezeTime = TimeSpan.FromSeconds(3); // ブラウザーなどが固まって、古いフォーカスを返しているかもしれないとみなす時間
 
     FocusedField? typing;
     long started;
@@ -23,9 +23,11 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
     long leftAt; // 最後に離れた時刻
     bool entered; // Enter で離れた。送信しても同じ欄に残ることが多い
     string alsoLeft = ""; // 離れるキーを押したときに見えていた欄が、最後に打った欄と違えば、その欄。どちらを離れたか分からない
+    bool canceled; // 日本語入力の取り消しで、空に戻ったかもしれない
     bool newCell; // typing は、表のセルから打ち始めた
     string cellEditor = ""; // 表のセルに打ったときの編集欄
     (string Id, string Value) known = ("", ""); // 値が分かっている欄と、その値
+    (string Id, string Value) seen = ("", ""); // 打っている間に見えた、欄の最後の値
 
     /// <summary>文字を打った。field は押した直後の欄、now は処理するときの欄。打つ間に別の欄へ移っていれば、前の欄の入力を返す。</summary>
     public TypedInput? Type(FocusedField? field, FocusedField? now, long pressed)
@@ -36,6 +38,7 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
             if (field.Id != left.Id) left = ("", 0);
             if (field.Id != alsoLeft) alsoLeft = "";
         }
+        if (field != null) Probe(field, field.Value);
         TypedInput? done = null;
         if (typing != null && field is { IsInput: true } && field.Differs(typing)) // 候補の項目などへ移っただけなら、元の欄のまま
         {
@@ -53,50 +56,70 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
             if (newCell && typing is { IsInput: true }) cellEditor = typing.Id;
         }
         if (typing is { IsInput: true }) lastField = typing;
+        foreach (var f in new[] { field, now })
+            if (f is { Value: { } v } && f.Id == typing?.Id) seen = (f.Id, v);
         return done;
     }
+
+    /// <summary>文字を消すキーを打った。空になったら、送信ではなく自分で消している。</summary>
+    public void Erase() => seen = ("", "");
 
     /// <summary>離れたばかりの欄にまだフォーカスがあるように見えるか。打った文字は、次の欄(パスワード欄かもしれない)に入ることがある。</summary>
     public bool IsLeaving(FocusedField? field, long pressed) =>
         field is { Id: not "" } && field.Id == left.Id && Stopwatch.GetElapsedTime(left.At, pressed) < LeaveTime;
 
-    /// <summary>at の時点で、離れた欄にまだフォーカスがあるように見えるだけかもしれないか。固まったアプリは古いフォーカスを返し続けることがあるので、値で確かめられる欄では、時間では移っていないと決めない。</summary>
-    public bool MaybeLeft(FocusedField? field, long at) => 
-        field is { Id: not "" } && (field.Id == left.Id || field.Id == alsoLeft) && Stopwatch.GetElapsedTime(leftAt, at) is var time
-        && (!field.IsCached ? time < LeaveTime : time < FreezeTime || value(field) != null);
+    /// <summary>at の時点で、離れた欄にまだフォーカスがあるように見えるだけかもしれないか。固まったアプリは、しばらく古いフォーカスを返し続けることがある。</summary>
+    public bool MaybeLeft(FocusedField? field, long at) =>
+        field is { Id: not "" } && (field.Id == left.Id || field.IsCached && field.Id == alsoLeft)
+        && Stopwatch.GetElapsedTime(leftAt, at) < (field.IsCached ? FreezeTime : LeaveTime);
 
     /// <summary>field に打ったとは言い切れないか。Tab やクリックで離れたはずの欄がまだ見えていて、値も変わっていない(パスワードは値で見分けられないので、時間だけで決める)。</summary>
     bool Doubtful(FocusedField field, long pressed) =>
         IsLeaving(field, pressed) || !entered && MaybeLeft(field, pressed) && !field.Password && value(field) is { } v && (v == "" || Unchanged(field, v));
 
-    /// <summary>field を離れたときの値。</summary>
-    public string? Before(FocusedField field) => known.Id == field.Id ? known.Value : value(field);
-
-    /// <summary>離れる操作のあと、まだ打たないうちに field にフォーカスがあった。送信や書式で変わった値を覚え直す。Enter で空になったのにまだフォーカスがあれば、送信は済んでいて、離れていない。</summary>
-    public void Probe(FocusedField? field)
+    /// <summary>離れる操作のあと、field にフォーカスがあり、値は v だった。送信や書式で変わった値を覚え直す。Enter で空になったのにまだフォーカスがあれば、送信は済んでいて、離れていない。</summary>
+    void Probe(FocusedField field, string? v)
     {
-        if (typing != null || field is not { IsInput: true, Password: false, Id: not "" } || field.Id != left.Id && field.Id != alsoLeft || value(field) is not { } v) return;
-        if (entered && v == "" && known.Id == field.Id && known.Value != "") Stay(field);
-        known = (field.Id, v);
+        if (v == null || !field.IsInput || field.Password || field.Id == "" || field.Id != left.Id && field.Id != alsoLeft) return;
+        if (entered && v == "" && known.Id == field.Id && known.Value != "") (left, alsoLeft) = (("", 0), "");
+        if (v == "" || typing == null) known = (field.Id, v);
     }
 
-    /// <summary>打った文字が欄の値に入った。離れていなかった。</summary>
-    public void Stay(FocusedField field)
+    /// <summary>Enter のあと field の値全体が、打ち直した文字(typed。まだ途中までのこともある)に変わったか。変わっていれば、送信は済んでいて、離れていない。</summary>
+    public bool Retyped(FocusedField field, string typed)
     {
-        if (field.Id == left.Id) left = ("", 0);
-        if (field.Id == alsoLeft) alsoLeft = "";
+        if (!entered || field.Password || field.Id != left.Id || known.Id != field.Id || field.Value is null or "" || field.Value == known.Value
+            || !typed.StartsWith(field.Value, StringComparison.OrdinalIgnoreCase)) return false;
+        (left, alsoLeft) = (("", 0), "");
+        return true;
+    }
+
+    /// <summary>離れる操作のあと、まだ打たないうちに field にフォーカスがあった。離れたか確かでないままなら true。</summary>
+    public bool Probe(FocusedField? field, long at)
+    {
+        if (typing != null || field == null) return false;
+        Probe(field, field.Value);
+        return MaybeLeft(field, at);
     }
 
     bool IsCell(FocusedField field) => !field.IsInput && (!field.IsOption || value(field) != null);
 
-    /// <summary>日本語入力の Enter・Esc を打った。すぐ送信すると値が消えるので、ここまでの値を確定させる。まだ値に入っていなければ待つ。</summary>
-    public TypedInput? FlushComposition() => typing is { } t && value(t) == "" ? null : Flush();
+    /// <summary>日本語入力の Enter を打った。すぐ送信すると値が消えるので、ここまでの値を確定させる。まだ値に入っていなければ待つ。</summary>
+    public TypedInput? FlushComposition()
+    {
+        if (typing is not { } t) return null;
+        var before = (t, started, newCell);
+        if (Flush(sent: true) is { Value: not "" } done) return done;
+        (typing, started, newCell) = before;
+        unsure = true; // 送信して空になっただけかもしれない
+        return null;
+    }
 
     /// <summary>日本語入力の Enter・Esc を打った。確定して値が変わることがあるので、最後に打った欄をもう一度確かめる。</summary>
-    public void Confirm(FocusedField? field, long pressed)
+    public void Confirm(FocusedField? field, long pressed, bool cancel)
     {
         if (typing != null || lastField == null || field == null || !field.IsOption && field.Differs(lastField)) return;
-        (typing, started, unsure, newCell) = (lastField, pressed, true, false);
+        (typing, started, unsure, newCell, canceled) = (lastField, pressed, true, false, cancel);
     }
 
     /// <summary>上下の矢印などを打った。表のセルに打っていれば、隣のセルへ移るので入力を確定させる。候補の一覧が開いていれば、候補を選ぶだけ。</summary>
@@ -121,7 +144,6 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
         if (now is { IsOption: false } && now.Differs(field) && IsLeaving(field, pressed)) return now;
         // 表のセルは編集欄に変わる。値が変わっていなければ、前の欄を離れる処理が済む前に打っている
         if (now is { IsInput: true } && now.Differs(field) && (!field.IsInput || !field.Password && Unchanged(field, value(field)))) return now;
-        if (MaybeLeft(field, pressed) && !field.Password && value(field) == "") known = (field.Id, ""); // 送信して空になった。同じ値をまた打っても、変わったと分かる
         unsure = Doubtful(field, pressed) || field.IsInput && !field.Password && now != null && now.Differs(field); // 次の部品(チェックボックスなど)を押しただけかもしれない
         if (!field.IsOption || value(field) != null || (lastField ?? suggesting()) is not { } origin) return field;
         unsure = true; // 候補の項目を選んだまま打ち足した
@@ -133,7 +155,7 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
     {
         if ((lastField ?? field) is not { } origin || origin.IsInput && inside?.Invoke(origin) == true) return;
         (left, leftAt, entered) = (origin.Id != "" ? (origin.Id, pressed) : left, pressed, false);
-        if (origin is { IsInput: true, Password: false, Id: not "" } && ((field?.Id == origin.Id ? field.Value : null) ?? value(origin)) is { } v) known = (origin.Id, v);
+        if (origin is { IsInput: true, Password: false, Id: not "" } && value(origin) is { } v) known = (origin.Id, v);
         alsoLeft = field != null && field.Id != origin.Id ? field.Id : "";
         lastField = null;
         (cellEditor, newCell) = ("", false);
@@ -151,21 +173,25 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
             || vk == VK_RETURN && field is not ({ IsOption: true } or { IsMultiline: true }) && text?.Contains('\n') != true;
         if (leaves)
         {
+            var last = known;
             Leave(pressed, field);
             entered = vk == VK_RETURN;
+            if (entered && known == (last.Id, "")) known = last; // 送信して、もう空になっている
         }
         if (!leaves && !next && text != null) known = (field!.Id, text); // パスワードは伏せ字なので、変わったか分からない
         return leaves;
     }
 
-    /// <summary>入力を確定させる。打っていないか、値が取れなければ null。</summary>
-    public TypedInput? Flush()
+    /// <summary>入力を確定させる。打っていないか、値が取れなければ null。sent なら送信などをしうる操作なので、もう空か無くなっていれば、打っている間に見えた値を使う。</summary>
+    public TypedInput? Flush(bool sent = false)
     {
         if (typing is not { } field) return null;
-        var cell = newCell;
-        (typing, newCell) = (null, false);
+        var (cell, empty) = (newCell, canceled);
+        (typing, newCell, canceled) = (null, false, false);
         var v = value(field);
-        if (v == null || unsure && (v == "" || Unchanged(field, v))) return null; // 空になったのは、登録などで消えただけかもしれない
+        if (sent && v is null or "" && !field.Password && seen.Id == field.Id && seen.Value != "") v = seen.Value;
+        seen = ("", "");
+        if (v == null || unsure && (v == "" && !empty || Unchanged(field, v))) return null; // 空になったのは、登録などで消えただけかもしれない
         known = (field.Id, v);
         return new(field, v, started, cell);
     }

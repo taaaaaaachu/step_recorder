@@ -112,6 +112,24 @@ public sealed class BrowserE2ETests : IDisposable
         Assert.Equal($"{name}=osaka", inputs[^1]);
     }
 
+    [ChromeFact]
+    public void Enterのあと値が残る欄で打ち直しても_時間がたてば文字が見える()
+    {
+        var hwnd = OpenPage();
+        ClickOn(hwnd, "who");
+        var engine = Record();
+        engine.ToggleClip();
+        Wait(1000);
+        Keys(hwnd, "10");
+        PressKeys(hwnd, 0x0D);
+        Wait(500);
+        PressKeys(hwnd, Ctrl, 'A');
+        Keys(hwnd, "1");
+        Wait(4500);
+        engine.ToggleClip();
+        Assert.Equal(["1", "0", "1"], Chars(Stop(engine)));
+    }
+
     /// <summary>打ってすぐ Tab を押し、離れると書式も変わる。前の欄の値が変わっても、パスワードを伏せたままにする。</summary>
     [ChromeTheory]
     [InlineData(0)]
@@ -123,7 +141,7 @@ public sealed class BrowserE2ETests : IDisposable
         var engine = Record();
         engine.ToggleClip();
         Wait(1000);
-        foreach (var vk in new ushort[] { '1', '2', '3', '4', Tab, 'X', 'Y', 'Z' }) { PressKeys(hwnd, vk); Wait(interval); }
+        foreach (var vk in new ushort[] { '1', '2', '3', '4', Tab, '1', 'Y', 'Z' }) { PressKeys(hwnd, vk); Wait(interval); }
         Wait(2500);
         Assert.Equal("1,234", ValueOf(hwnd, "money"));
         engine.ToggleClip();
@@ -164,7 +182,7 @@ public sealed class BrowserE2ETests : IDisposable
         Wait(1000);
         Keys(hwnd, "abc");
         PressKeys(hwnd, 0x0D);
-        Wait(200);
+        Wait(300);
         Keys(hwnd, "def");
         PressKeys(hwnd, 0x0D);
         Wait(500);
@@ -175,7 +193,10 @@ public sealed class BrowserE2ETests : IDisposable
         PressKeys(hwnd, 0x0D);
         Wait(1500);
         engine.ToggleClip();
-        Assert.Equal(["a", "b", "c", "d", "e", "f", "5", "7", "8"], Chars(Stop(engine)));
+        var session = Stop(engine);
+        Assert.Equal(["a", "b", "c", "d", "e", "f", "5", "7", "8"], Chars(session));
+        Assert.DoesNotContain("発言=", Inputs(session));
+        Assert.Contains("発言=abc", Inputs(session));
     }
 
     [ChromeFact]

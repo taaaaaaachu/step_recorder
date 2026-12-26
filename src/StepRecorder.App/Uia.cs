@@ -110,7 +110,7 @@ sealed record FocusedField(AutomationElement Element, bool Password, string Id, 
     /// <summary>アプリが固まっている間も、古いフォーカスを答えうるか(ブラウザーなど、別のプロセスが控えから答えるもの)。</summary>
     public bool IsCached { get; init; }
 
-    /// <summary>欄を離れる操作をしたときの値。読んでいなければ null。</summary>
+    /// <summary>調べたときの欄の値。読んでいなければ null。</summary>
     public string? Value { get; init; }
 
     /// <summary>別の欄だと分かっているか。</summary>
