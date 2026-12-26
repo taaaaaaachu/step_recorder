@@ -326,10 +326,11 @@ public sealed class SeekBar : Slider
     void ShowBubble()
     {
         if (hover is not { } x) return;
-        if (drag is Drag.Seek or Drag.Start or Drag.End) x = X(Value); // 吸い付きや区間の限界も入れた、実際に決まる時刻を出す
-        var time = drag == Drag.None ? TimeAt(x) : Value;
+        var moving = drag is Drag.Seek or Drag.Start or Drag.End;
+        if (moving) x = X(Value); // 吸い付きや区間の限界も入れた、実際に決まる時刻を出す
+        var time = moving ? Value : TimeAt(x);
         bubbleTime.Text = TimeText.Position(TimeSpan.FromSeconds(time));
-        var pin = drag is Drag.Seek or Drag.Start or Drag.End ? null : pins.FirstOrDefault(h => h.Area.Contains(hoverAt)).Numbers;
+        var pin = moving ? null : pins.FirstOrDefault(h => h.Area.Contains(hoverAt)).Numbers;
         var near = pin != null ? markers.First(m => m.Number == (pin.Contains(selectedMarker) ? selectedMarker : pin[0])) : NearMarker(x);
         var text = look == SeekBarLook.Slim ? ""
             : near != null ? string.Join("\n", new[] { near.Number > 0 ? $"{near.Number}. {near.Screen}" : near.Screen, near.Text }.Where(s => s != ""))

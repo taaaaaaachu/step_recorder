@@ -119,10 +119,16 @@ public class SeekBarTests
         var clicked = new List<int>();
         bar.MarkerClicked += n => { clicked.Add(n); bar.SelectedMarker = n; };
         void Click(double time) { Render(bar); bar.Press(new(bar.X(time), 13)); bar.Release(new(bar.X(time), 13)); }
-        Click(5);
+        bar.Value = 45;
+        Render(bar);
+        bar.Press(new(bar.X(5), 13));
+        bar.MoveTo(new(bar.X(5), 13));
+        Assert.Equal("0:05.0", bar.BubbleTime); // 押している間も、現在位置ではなく番号の時刻
+        bar.Release(new(bar.X(5), 13));
+        bar.HideBubble();
         Click(20); Click(20); Click(20); // 2 と 3 は重なっている
         Assert.Equal([1, 2, 3, 2], clicked);
-        Assert.Equal(20, bar.Value); // シークはしない(選んだ側が決める)
+        Assert.Equal(45, bar.Value); // シークはしない(選んだ側が決める)
     });
 
     [Theory, MemberData(nameof(Looks))]
