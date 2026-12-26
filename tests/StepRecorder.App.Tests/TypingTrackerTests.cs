@@ -473,6 +473,55 @@ public class TypingTrackerTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 送信したあとにEnterやEscを押しても_次の入力は別になる(bool cancel)
+    {
+        values["ID"] = "こんにちは"; Type(Id, Id, 1);
+        Add(tracker.FlushComposition()); tracker.Confirm(Id, 2, false);
+        values["ID"] = ""; Assert.Null(tracker.FlushComposition()); tracker.Confirm(Id, 3, false);
+        tracker.Probe(Id with { Value = "" }, 4);
+        if (!cancel) Assert.Null(tracker.FlushComposition());
+        tracker.Confirm(Id, 5, cancel);
+        Assert.Null(tracker.Flush()); // 手を止めた
+        Assert.Null(tracker.MoveRow()); // 普通の欄は、表の編集欄とみなさない
+        Type(Id with { Value = "" }, Id, 6);
+        Assert.Null(tracker.MoveRow());
+        values["ID"] = "はい";
+        Assert.Equal(("はい", true), tracker.FlushComposition() is { } t ? (t.Value, t.NewCell) : default);
+    }
+
+    [Theory]
+    [InlineData(true)] // 編集欄を使い回す表
+    [InlineData(false)]
+    public void 日本語入力のままEnterで次のセルへ移っても_どちらも残る(bool reuse)
+    {
+        var next = reuse ? Id : Name;
+        values["ID"] = "1"; Type(Cell, Id, 1);
+        List<TypedInput?> all = [tracker.FlushComposition()];
+        tracker.Confirm(Id, 2, false);
+        Assert.Null(tracker.FlushComposition()); // 次のセルへ
+        if (!reuse) values.Remove("ID");
+        values[next.Id] = "2";
+        all.Add(tracker.Type(Field("次のセル", input: false), next, 3));
+        all.Add(tracker.FlushComposition());
+        Assert.Equal([("ID", "1", true), (next.Id, "2", true)], all.OfType<TypedInput>().Select(t => (t.Field.Id, t.Value, t.NewCell)));
+    }
+
+    [Fact]
+    public void 確定するまで値に入らない欄でも_確定したあとに確かめた値が残る()
+    {
+        values["ID"] = "a";
+        Type(Id, Id, 1); Key(Id, 0x1B); // 同じ欄に残る
+        Type(Id, Id, Stopwatch.Frequency);
+        Add(tracker.FlushComposition()); tracker.Confirm(Id, Stopwatch.Frequency, false);
+        values["ID"] = "a漢字";
+        tracker.Probe(Id with { Value = "a漢字" }, Stopwatch.Frequency);
+        Add(tracker.Flush());
+        Assert.Equal("ID=a漢字@" + Stopwatch.Frequency, log[^1]);
+    }
+
+    [Theory]
     [InlineData(true)] // 少しあとに見る
     [InlineData(false)] // 次に打ったときに見る
     public void 日本語入力のまま続けて送信しても_別の入力になる(bool probe)
@@ -516,6 +565,9 @@ public class TypingTrackerTests
         tracker.Pass(b, 0x09, 2); // Tab を押した欄として、次の欄が返る
         Assert.True(tracker.MaybeLeft(a, 3));
         Assert.False(tracker.MaybeLeft(b, 3));
+        tracker.Probe(a, 3);
+        tracker.Pass(b with { Window = 2 }, 0x09, 3); // あとから開いたダイアログ
+        Assert.True(tracker.MaybeLeft(b, 3));
         tracker.Pass(b, 0x09, 4); // 間に見えていなければ、決めつけない
         Assert.True(tracker.MaybeLeft(b, 5));
     }

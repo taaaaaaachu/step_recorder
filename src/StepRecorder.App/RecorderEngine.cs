@@ -463,7 +463,10 @@ sealed class RecorderEngine
     /// <summary>対象の中でフォーカスのある欄。対象の外へ移っていれば null。moved(打ったときの moves)のあとに欄を移りうる操作があれば、打った欄か分からないので null。</summary>
     FocusedField? FocusedInTarget(int moved)
     {
-        if (Volatile.Read(ref moves) != moved || Uia.Focused() is not { } f || !target.OwnsKey(GetForegroundWindow()) || Volatile.Read(ref moves) != moved) return null;
+        if (Volatile.Read(ref moves) != moved || Uia.Focused() is not { } f) return null;
+        var window = GetForegroundWindow();
+        if (!target.OwnsKey(window) || Volatile.Read(ref moves) != moved) return null;
+        f = f with { Window = window };
         if (f.Password && f.Id != "") passwords[f.Id] = true;
         if (passwords.ContainsKey(f.Id)) return f with { Password = true };
         return f.IsInput ? f with { Value = Uia.Value(f.Element) } : f;
