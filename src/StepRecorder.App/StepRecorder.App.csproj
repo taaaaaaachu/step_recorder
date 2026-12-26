@@ -25,6 +25,14 @@
     <Copy SourceFiles="@(_RuntimeNotice)" DestinationFolder="$(PublishDir)dotnet-runtime" />
   </Target>
 
+  <!-- シークバーの見た目(Pins・Film・Wave・Chapters・Slim)。-p:SeekBarLook で選ぶ -->
+  <PropertyGroup>
+    <SeekBarLook Condition="'$(SeekBarLook)' == ''">Pins</SeekBarLook>
+  </PropertyGroup>
+  <ItemGroup>
+    <AssemblyMetadata Include="SeekBarLook" Value="$(SeekBarLook)" />
+  </ItemGroup>
+
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <!-- 録画(Windows.Graphics.Capture)の WinRT API を使う。動くのは Windows 10 2004 以降 -->

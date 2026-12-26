@@ -10,6 +10,7 @@ using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using StepRecorder.Core;
 using Geometry = StepRecorder.Core.Geometry;
+using MouseAction = StepRecorder.Core.MouseAction;
 
 namespace StepRecorder.App;
 
@@ -76,7 +77,7 @@ public partial class EditorWindow : Window, ISessionGuard
         this.dir = dir;
         dirty = unsaved;
         savedFiles = FilesOf(session);
-        Title = $"step_recorder 編集 — {dir}";
+        Title = $"step_recorder 編集 — {dir} — シークバー案: {SeekBar.LookName(SeekBar.BuildLook)}";
         loading = true;
         Group.SelectedIndex = (int)mode;
         foreach (var speed in PlaybackSpeed.Choices) SpeedBox.Items.Add(PlaybackSpeed.Label(speed));
@@ -229,6 +230,7 @@ public partial class EditorWindow : Window, ISessionGuard
             SelectFullVideo(v);
             MoveSlider(t);
         }
+        TimeSlider.SelectedMarker = CurrentIndex + 1;
         Picture.Source = s == null ? null : Load(s);
         if (fit) FitZoom();
         else Redraw();
@@ -751,8 +753,10 @@ public partial class EditorWindow : Window, ISessionGuard
         TimeSlider.Maximum = info.Duration.TotalSeconds;
         fullSize = (info.Width, info.Height);
         MoveSlider(TimeSpan.Zero);
-        (rangeStart, rangeEnd) = (null, null);
-        RangeLabel.Text = "";
+        TimeSlider.SetVideo(FullPath(v.File), info.Width, info.Height);
+        TimeSlider.MinRange = 1.0 / (RecordedFps(v.File) ?? FrameRate.Default);
+        TimeSlider.Activity = ActivityOf(v.Keys, v.Mouse);
+        ClearRange();
         loading = true;
         FullVideoBox.SelectedItem = FullVideoBox.Items.Cast<ComboBoxItem>().First(i => i.Tag == v);
         loading = false;
@@ -814,9 +818,38 @@ public partial class EditorWindow : Window, ISessionGuard
         System.Windows.Automation.AutomationProperties.SetName(FullPlayButton, playing ? "一時停止" : "再生");
     }
 
-    /// <summary>タイムラインの目盛り(ステップを撮った時刻)を付け直す。</summary>
+    /// <summary>タイムラインの目印(ステップを撮った時刻)を付け直す。</summary>
     void UpdateTicks() =>
-        TimeSlider.Ticks = new DoubleCollection(session.Steps.Where(s => s.VideoTime != null && s.TimelineVideo == full?.File).Select(s => s.VideoTime!.Value.TotalSeconds));
+        TimeSlider.Markers = [.. session.Steps.Index().Where(x => x.Item.VideoTime != null && x.Item.TimelineVideo == full?.File)
+            .Select(x => new SeekMarker(x.Item.VideoTime!.Value.TotalSeconds, x.Index + 1, x.Item.ScreenName, x.Item.Description, MarkerColor(x.Item)))];
+
+    static readonly Color PlainMarker = Color.FromRgb(0x5B, 0x64, 0x72);
+
+    /// <summary>クリックで撮ったステップは、動画に出るクリックの輪と同じボタンの色。</summary>
+    static Color MarkerColor(Step s) =>
+        s.Trigger == CaptureTrigger.Click && s.Operations.Find(o => o.Kind == OperationKind.Click)?.Button is { } button
+            ? MouseOverlayDrawing.ColorOf(button switch { Core.MouseButton.Right => MouseAction.Right, Core.MouseButton.Middle => MouseAction.Middle, _ => MouseAction.Left })
+            : PlainMarker;
+
+    static IReadOnlyList<double> ActivityOf(IReadOnlyList<KeyStroke>? keys, IReadOnlyList<MouseStroke>? mouse) =>
+        [.. (keys ?? []).Select(k => k.Time.TotalSeconds), .. (mouse ?? []).Select(m => m.Time.TotalSeconds)];
+
+    /// <summary>目印を押したら、そのステップを選ぶ。</summary>
+    void TimeSlider_MarkerClicked(int number)
+    {
+        if (number < 1 || number > session.Steps.Count) return;
+        var step = session.Steps[number - 1];
+        if (Current == step) { ShowStep(step); return; } // 選んだままシークしていても、そのステップへ戻る
+        Steps.SelectedItem = Steps.Items.OfType<StepView>().FirstOrDefault(v => v.Step == step);
+        if (Steps.SelectedItem is { } item) Steps.ScrollIntoView(item);
+    }
+
+    void TimeSlider_RangeChanged(double? start, double? end)
+    {
+        if (start is { } a) rangeStart = TimeSpan.FromSeconds(a);
+        if (end is { } b) rangeEnd = TimeSpan.FromSeconds(b);
+        ShowRange();
+    }
 
     TimeSpan SliderTime => TimeSpan.FromSeconds(TimeSlider.Value);
 
@@ -912,8 +945,21 @@ public partial class EditorWindow : Window, ISessionGuard
     void RangeStart_Click(object sender, RoutedEventArgs e) { rangeStart = SliderTime; ShowRange(); }
     void RangeEnd_Click(object sender, RoutedEventArgs e) { rangeEnd = SliderTime; ShowRange(); }
 
-    void ShowRange() =>
+    void ShowRange()
+    {
         RangeLabel.Text = $"{(rangeStart is { } a ? TimeText.Position(a) : "?")} 〜 {(rangeEnd is { } b ? TimeText.Position(b) : "?")}";
+        TimeSlider.IsSelectionRangeEnabled = rangeStart < rangeEnd;
+        if (rangeStart < rangeEnd) SetSelection(TimeSlider, rangeStart.Value, rangeEnd.Value);
+    }
+
+    void ClearRange()
+    {
+        (rangeStart, rangeEnd) = (null, null);
+        RangeLabel.Text = "";
+        TimeSlider.IsSelectionRangeEnabled = false;
+    }
+
+    static void SetSelection(SeekBar bar, TimeSpan start, TimeSpan end) => (bar.SelectionStart, bar.SelectionEnd) = (start.TotalSeconds, end.TotalSeconds);
 
     void AddRange_Click(object sender, RoutedEventArgs e)
     {
@@ -924,8 +970,7 @@ public partial class EditorWindow : Window, ISessionGuard
         }
         if (!InsertFromVideo(CaptureTrigger.Video, start,
             st => (st.VideoFile, st.VideoStart, st.VideoEnd, st.CutStart, st.CutEnd, st.HideKeys, st.HideMouse, st.HideAudio) = (full!.File, start, end, start, end, fullHideKeys, fullHideMouse, fullHideAudio))) return;
-        (rangeStart, rangeEnd) = (null, null);
-        RangeLabel.Text = "";
+        ClearRange();
     }
 
     /// <summary>全編の動画の time から作ったステップを、時刻の順の位置に入れる。画面名などは直前のステップに合わせる。フレームを取り出せなければ何もせず false。</summary>
@@ -967,7 +1012,7 @@ public partial class EditorWindow : Window, ISessionGuard
 
     // ---- 動画のステップの区間 ----
     // シークバーは、録画ボタンの動画なら動画ファイル全体、全編から切り出したものなら切り出したときの区間(それより広げるなら全編から切り出し直す)。
-    // 使う区間を塗る。値はどちらも動画ファイルの時刻。動かすと表示欄にそのフレームを出す(clipSeeking)
+    // 使う区間を枠で囲む。値はどちらも動画ファイルの時刻。動かすと表示欄にそのフレームを出す(clipSeeking)
 
     bool clipSeeking, clipQuiet;
     TimeSpan clipDuration;
@@ -985,22 +1030,35 @@ public partial class EditorWindow : Window, ISessionGuard
     {
         ClipPanel.Visibility = Visibility.Collapsed;
         if (s?.VideoFile == null) return;
-        try { clipDuration = VideoClips.Info(FullPath(s.VideoFile)).Duration; }
+        int width, height;
+        try { (clipDuration, width, height) = VideoClips.Info(FullPath(s.VideoFile)); }
         catch (Exception) { return; } // 消された・壊れた動画。再生しようとしたときに知らせる
         ClipPanel.Visibility = Visibility.Visible;
         clipQuiet = true; // Maximum を変えると値が丸められて ValueChanged が来る。MoveClipSlider で戻す
         ClipSlider.Minimum = 0; // 前のステップの範囲が残っていても、次の Maximum が丸められないように
         ClipSlider.Maximum = (IsFromFull(s) ? s.CutEnd ?? s.VideoEnd ?? clipDuration : clipDuration).TotalSeconds;
         ClipSlider.Minimum = IsFromFull(s) ? (s.CutStart ?? s.VideoStart ?? TimeSpan.Zero).TotalSeconds : 0;
+        ClipSlider.SetVideo(FullPath(s.VideoFile), width, height);
+        ClipSlider.MinRange = OneFrame.TotalSeconds;
+        var from = session.FullVideo(s.VideoFile);
+        var mouse = from != null ? from.Mouse : s.Mouse;
+        ClipSlider.Activity = ActivityOf(from != null ? from.Keys : s.Keys, mouse);
+        ClipSlider.Markers = [.. (mouse ?? []).Where(m => !MouseOverlay.IsWheel(m.Action) && m.Time.TotalSeconds >= ClipSlider.Minimum && m.Time.TotalSeconds <= ClipSlider.Maximum)
+            .Select(m => new SeekMarker(m.Time.TotalSeconds, 0, "", $"{ButtonName(m.Action)}クリック", MouseOverlayDrawing.ColorOf(m.Action)))];
         MoveClipSlider(s.VideoStart ?? TimeSpan.Zero);
         ShowClipRange(s);
     }
 
-    /// <summary>シークバーの塗りと表示を区間に合わせる。</summary>
+    static string ButtonName(MouseAction button) => button switch
+    {
+        MouseAction.Left => "左", MouseAction.Right => "右", MouseAction.Middle => "中", MouseAction.Back => "戻るボタンの", _ => "進むボタンの",
+    };
+
+    /// <summary>シークバーの区間と表示を合わせる。</summary>
     void ShowClipRange(Step s)
     {
         var (start, end) = (s.VideoStart ?? TimeSpan.Zero, s.VideoEnd ?? clipDuration);
-        (ClipSlider.SelectionStart, ClipSlider.SelectionEnd) = (start.TotalSeconds, end.TotalSeconds);
+        SetSelection(ClipSlider, start, end);
         ClipRangeLabel.Text = $"使う区間 {TimeText.Position(start)} 〜 {TimeText.Position(end)}";
     }
 
@@ -1039,6 +1097,12 @@ public partial class EditorWindow : Window, ISessionGuard
     void ClipStart_Click(object sender, RoutedEventArgs e) => SetClipRange(ClipTime, null);
     void ClipEnd_Click(object sender, RoutedEventArgs e) => SetClipRange(null, ClipTime);
 
+    void ClipSlider_RangeChanged(double? start, double? end)
+    {
+        SetClipRange(start is { } a ? TimeSpan.FromSeconds(a) : null, end is { } b ? TimeSpan.FromSeconds(b) : null);
+        if (Current is { VideoFile: not null } s) ShowClipRange(s); // 変えられなかったときは、動かした端を戻す
+    }
+
     /// <summary>区間の開始か終了を変える。端なら null(最初から・最後まで)。開始を変えたらポスターもそのフレームにする。</summary>
     void SetClipRange(TimeSpan? newStart, TimeSpan? newEnd)
     {
@@ -1069,7 +1133,7 @@ public partial class EditorWindow : Window, ISessionGuard
         var at = ClipTime;
         if (at - (s.VideoStart ?? TimeSpan.Zero) < OneFrame || (s.VideoEnd ?? clipDuration) - at < OneFrame)
         {
-            MessageBox.Show(this, "使う区間(塗った所)の中で、分ける位置を選んでください。", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageBox.Show(this, "使う区間(枠の中)で、分ける位置を選んでください。", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Information);
             return;
         }
         if (SaveFrame(s.VideoFile!, at) is not var (poster, _)) return;
@@ -1387,6 +1451,8 @@ public partial class EditorWindow : Window, ISessionGuard
     {
         playTimer.Stop();
         Player.Close();
+        TimeSlider.CloseVideo();
+        ClipSlider.CloseVideo(); // 開いたままだと、使わない動画を消せない
         DeleteUnused();
         base.OnClosed(e);
     }

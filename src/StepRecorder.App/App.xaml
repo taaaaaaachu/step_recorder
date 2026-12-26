@@ -4,4 +4,20 @@
              xmlns:local="clr-namespace:StepRecorder.App"
              ShutdownMode="OnMainWindowClose"
              ThemeMode="Light"> <!-- Windows 11 風の Fluent テーマ。暗い配色は固定色の箇所と合わないので明るい方に固定 -->
+    <Application.Resources>
+        <!-- つまみは、位置の計算と UI Automation のためだけに置く。見た目とマウスの操作は SeekBar が受け持つ -->
+        <Style TargetType="local:SeekBar">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="local:SeekBar">
+                        <Track x:Name="PART_Track" IsHitTestVisible="False">
+                            <Track.Thumb>
+                                <Thumb Width="24" Opacity="0" Focusable="False"/>
+                            </Track.Thumb>
+                        </Track>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Application.Resources>
 </Application>
