@@ -164,6 +164,8 @@ public partial class MainWindow : Window
     /// <summary>位置を覚える。記録フォルダを渡して起動し、開始画面を一度も出していなければ覚えない。</summary>
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
+        // 隠れている間も、taskkill などで外から閉じられる。閉じるとアプリごと終わるので、記録中や未保存の編集があれば閉じない(記録は止めて編集画面で開く)
+        if (!IsVisible && Application.Current.Windows.OfType<ISessionGuard>().Any(w => w.HoldSession() != null)) e.Cancel = true;
         base.OnClosing(e);
         if (e.Cancel || !IsLoaded || SavedPlacement.Capture(this) is not { } bounds) return;
         try { Settings.Update(Settings.DefaultPath, s => s.MainBounds = bounds); }
