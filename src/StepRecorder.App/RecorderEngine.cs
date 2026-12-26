@@ -38,6 +38,7 @@ sealed class RecorderEngine
     bool unsaved; // session.json にまだ書いていないステップか操作がある
     readonly TypingTracker typing = new(Value, () => Uia.Suggesting(GetForegroundWindow()));
     readonly HiddenChars hidden = new();
+    (string Id, ElementInfo? Info) typed = ("", null); // 最後に打った欄の情報。確定するときには、もう消えていることがある
     readonly ConcurrentDictionary<string, bool> passwords = new(); // パスワード欄だった欄。「パスワードを表示」で普通の欄に変わっても伏せる
     nint lastTargetRoot;
     readonly Timer flushTimer, probeTimer;
@@ -65,7 +66,7 @@ sealed class RecorderEngine
         set
         {
             paused = value;
-            if (value) Enqueue(FlushAndLeave); // 止める前に打った分までで確定する(停止中に打った分を読まない)
+            if (value) Enqueue(() => FlushAndLeave()); // 止める前に打った分までで確定する(停止中に打った分を読まない)
         }
     }
 
@@ -178,7 +179,7 @@ sealed class RecorderEngine
     public void ToggleClip() => Enqueue(() =>
     {
         if (recordVideo || Paused && clip == null) return;
-        FlushAndLeave();
+        FlushAndLeave(quick: true);
         if (clip != null) { StopClip(); return; }
         // ステップは録り始めたら作り、録っている間の操作はこのステップに足す
         if (!target.TryGetActiveWindow(lastTargetRoot, out var root)) return;
@@ -533,7 +534,9 @@ sealed class RecorderEngine
             now = FocusedInTarget(moved);
             if (vk is 0x0D or 0x1B) typing.Confirm(field, pressed, cancel: vk == 0x1B); // 日本語入力の確定・取消
             else AddInput(typing.Type(field, now, pressed));
-            if (vk is 0x08 or 0x2E) typing.Erase(); // Backspace・Delete
+            if (vk is 0x08 or 0x2E or 0x1B) typing.Erase(); // Backspace・Delete・日本語入力の Esc
+            if (vk == 0x0D) StartProbe(); // 送信して空になったかを見る
+            if (typing.Current is { Id: not "" } current && current.Id != typed.Id) typed = (current.Id, Uia.Info(current.Element));
             if (field != null && field.Id == hidden.Field?.Id) SettleHidden(field, null, pressed);
             else if (field != null) unsaved |= hidden.Settle(field);
             flushTimer.Change(1500, Timeout.Infinite); // 入力が止まったら確定させる
@@ -557,7 +560,11 @@ sealed class RecorderEngine
         {
             if (!typing.MaybeLeft(field, at) || typing.Retyped(field, hidden.Run)) unsaved |= hidden.Settle(field);
         }
-        else unsaved |= hidden.SettleBy(input?.Field.Id == origin.Id ? input.Value : Value(origin));
+        else
+        {
+            unsaved |= hidden.SettleBy(input?.Field.Id == origin.Id ? input.Value : Value(origin));
+            if (field != null) hidden.Discard(); // 別の欄が見えた。修飾キー付きのキーなどで調べていなければ、次の機会に確かめる
+        }
     }
 
     /// <summary>
@@ -611,18 +618,18 @@ sealed class RecorderEngine
     }
 
     /// <summary>入力を確定させ、次に打つのは別の欄かもしれないことにする。</summary>
-    void FlushAndLeave()
+    void FlushAndLeave(bool quick = false)
     {
         var input = Flush();
         if (hidden.Field != null) SettleHidden(FocusedInTarget(Volatile.Read(ref moves)), input, Stopwatch.GetTimestamp());
         hidden.Discard();
-        typing.Leave(Stopwatch.GetTimestamp());
+        typing.Leave(Stopwatch.GetTimestamp(), quick: quick);
     }
 
     void AddInput(TypedInput? input)
     {
         if (input is not var (field, value, pressed, newCell)) return;
-        var element = Uia.Info(field.Element) is { } info ? info with { Rect = null } : null;
+        var element = (Uia.Info(field.Element) ?? (typed.Id == field.Id ? typed.Info : null)) is { } info ? info with { Rect = null } : null;
         AddOperation(new Operation { Kind = OperationKind.TextInput, Time = DateTimeOffset.Now, Element = element, Text = value, NewCell = newCell }, pressed);
     }
 

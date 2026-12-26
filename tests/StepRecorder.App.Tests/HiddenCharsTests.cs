@@ -40,6 +40,7 @@ public class HiddenCharsTests
         Assert.Equal("c", shown);
         Hide(Mail, "x");
         Assert.False(hidden.SettleBy("abc"));
+        Assert.NotNull(hidden.Field); // まだ分からないだけなので、次の機会を待つ
         Hide(Mail, "a", left: true); // 前の欄の値は、遅れて届いたり書式で変わったりする
         Assert.False(hidden.SettleBy("abc"));
         Assert.Equal("c", shown);

@@ -125,6 +125,7 @@ public sealed class BrowserE2ETests : IDisposable
         Wait(500);
         PressKeys(hwnd, Ctrl, 'A');
         Keys(hwnd, "1");
+        PressKeys(hwnd, Ctrl, 'C'); // 確かめている途中の、ほかのキー
         Wait(4500);
         engine.ToggleClip();
         Assert.Equal(["1", "0", "1"], Chars(Stop(engine)));

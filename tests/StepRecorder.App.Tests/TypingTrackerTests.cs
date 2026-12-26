@@ -472,6 +472,72 @@ public class TypingTrackerTests
         Assert.Equal(left, tracker.MaybeLeft(Id, 1));
     }
 
+    [Theory]
+    [InlineData(true)] // 少しあとに見る
+    [InlineData(false)] // 次に打ったときに見る
+    public void 日本語入力のまま続けて送信しても_別の入力になる(bool probe)
+    {
+        List<TypedInput?> all = [];
+        void Enter() { all.Add(tracker.FlushComposition()); tracker.Confirm(Id, 9, false); }
+        values["ID"] = "こんにちは"; Type(Id, Id, 1);
+        Enter(); // 確定
+        tracker.Probe(Id with { Value = "こんにちは" }, 2);
+        values["ID"] = ""; Enter(); // 送信
+        if (probe) tracker.Probe(Id with { Value = "" }, 3);
+        Type(Id with { Value = "" }, Id with { Value = "h" }, 4);
+        values["ID"] = "はい"; Enter();
+        tracker.Confirm(Id, 5, cancel: true); // 送ったあとの Esc
+        values["ID"] = ""; all.Add(tracker.Flush());
+        Assert.Equal([("こんにちは", false), ("はい", true)], all.OfType<TypedInput>().Select(t => (t.Value, t.NewCell)));
+    }
+
+    [Fact]
+    public void 手を止めずに変換を取り消して移っても_取り消した文字を残さない()
+    {
+        Type(Id, Id with { Value = "あ" }, 1);
+        tracker.Confirm(Id, 2, cancel: true); tracker.Erase();
+        values["ID"] = "";
+        Assert.NotEqual("あ", tracker.Flush(sent: true)?.Value);
+    }
+
+    [Fact]
+    public void 矢印で編集欄が消えても_見えた値が残る()
+    {
+        Type(Cell, Id with { Value = "100" }, 1);
+        Assert.Equal("100", tracker.MoveRow()?.Value);
+    }
+
+    [Fact]
+    public void 打たずに通り過ぎた欄でも_移動が済んでいれば離れたとみなさない()
+    {
+        FocusedField a = Id with { IsCached = false }, b = Name with { IsCached = false };
+        tracker.Pass(a, 0x09, 0);
+        tracker.Probe(a, 1); // まだ a にいる
+        tracker.Pass(b, 0x09, 2); // Tab を押した欄として、次の欄が返る
+        Assert.True(tracker.MaybeLeft(a, 3));
+        Assert.False(tracker.MaybeLeft(b, 3));
+        tracker.Pass(b, 0x09, 4); // 間に見えていなければ、決めつけない
+        Assert.True(tracker.MaybeLeft(b, 5));
+    }
+
+    [Fact]
+    public void Escのあとは_すぐ離れていないとみなす()
+    {
+        Type(Id, Id, 1); Key(Id, 0x1B);
+        Assert.True(tracker.MaybeLeft(Id, 1));
+        Assert.False(tracker.MaybeLeft(Id, Stopwatch.Frequency));
+    }
+
+    [Fact]
+    public void 打った時点の古い値では_離れたときの値を覚え直さない()
+    {
+        values["ID"] = "tanaka";
+        Type(Id, Id, 1); Key(Id);
+        Type(Id with { Value = "tan" }, Id, 2);
+        Add(tracker.Flush());
+        Assert.Equal(["ID=tanaka@1"], log);
+    }
+
     [Fact]
     public void 送信してすぐ打っても_空になっていれば離れていない()
     {

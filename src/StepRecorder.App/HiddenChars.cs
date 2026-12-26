@@ -32,8 +32,8 @@ sealed class HiddenChars
         return Release(same);
     }
 
-    /// <summary>次の欄へ移ったあとで、打ったように見えた欄の値を読めた。文字が入っていれば戻す。離れたはずの欄の値は遅れて変わることがあるので、当てにしない。</summary>
-    public bool SettleBy(string? value) => Release(!left && Run != "" && value?.Contains(Run, StringComparison.OrdinalIgnoreCase) == true);
+    /// <summary>打ったように見えた欄の値を読めた。文字が入っていれば戻し、入っていなければそのまま待つ。離れたはずの欄の値は遅れて変わることがあるので、当てにしない。</summary>
+    public bool SettleBy(string? value) => !left && Run != "" && value?.Contains(Run, StringComparison.OrdinalIgnoreCase) == true && Release(true);
 
     /// <summary>別の欄へ移ったかもしれない。伏せたままにする。</summary>
     public void Discard() => Release(false);
