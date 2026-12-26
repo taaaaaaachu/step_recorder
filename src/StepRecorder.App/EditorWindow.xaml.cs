@@ -750,9 +750,9 @@ public partial class EditorWindow : Window, ISessionGuard
         LeaveVideoView();
         full = v;
         TimelinePanel.Visibility = Visibility.Visible;
+        MoveSlider(TimeSpan.Zero); // 前の全編の時刻が残っていると、短い全編に変えたときに丸められ、シークしたことになる
         TimeSlider.Maximum = info.Duration.TotalSeconds;
         fullSize = (info.Width, info.Height);
-        MoveSlider(TimeSpan.Zero);
         TimeSlider.SetVideo(FullPath(v.File), info.Width, info.Height);
         TimeSlider.MinRange = 1.0 / (RecordedFps(v.File) ?? FrameRate.Default);
         TimeSlider.Activity = ActivityOf(v.Keys, v.Mouse);
@@ -1108,7 +1108,7 @@ public partial class EditorWindow : Window, ISessionGuard
     {
         if (Current is not { VideoFile: not null } s) return;
         var (start, end) = (newStart ?? s.VideoStart ?? TimeSpan.Zero, newEnd ?? s.VideoEnd ?? clipDuration);
-        if (end - start < OneFrame)
+        if (end - start < OneFrame - TimeSpan.FromMilliseconds(1)) // 秒との変換の端数は許す
         {
             MessageBox.Show(this, "開始より後に終了が来るようにしてください。", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Information);
             return;

@@ -193,6 +193,45 @@ public class EditorWindowTests
         });
     }
 
+    [DesktopFact]
+    public void 長い全編から短い全編のステップへ移っても_ステップの画像を出す() => InDir(dir =>
+    {
+        var session = Make(dir, 2);
+        foreach (var (file, seconds) in new[] { ("video.mp4", 6), ("video-2.mp4", 2) })
+        {
+            Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, file), 640, 480, Enumerable.Range(0, seconds * 10).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 10.0))), null, 10)).GetAwaiter().GetResult();
+            session.Videos.Add(new() { File = file });
+        }
+        (session.Steps[0].VideoTime, session.Steps[0].TimelineVideo) = (TimeSpan.FromSeconds(5), "video.mp4");
+        (session.Steps[1].VideoTime, session.Steps[1].TimelineVideo) = (TimeSpan.FromSeconds(1), "video-2.mp4");
+        With(dir, session, w =>
+        {
+            Assert.Equal(5, El<SeekBar>(w, "TimeSlider").Value);
+            El<ListBox>(w, "Steps").SelectedIndex = 1;
+            Pump();
+            Assert.Equal((1.0, 200.0, Visibility.Visible), (El<SeekBar>(w, "TimeSlider").Value, El<FrameworkElement>(w, "Stage").Width, El<Image>(w, "Picture").Visibility));
+        });
+    });
+
+    [DesktopFact]
+    public void 区間は1コマの長さまで縮められる() => InDir(dir =>
+    {
+        var session = Make(dir, 1);
+        Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, "clip.mp4"), 640, 480, Enumerable.Range(0, 30).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 10.0))), null, 10)).GetAwaiter().GetResult();
+        (session.Steps[0].VideoFile, session.Steps[0].VideoStart) = ("clip.mp4", TimeSpan.FromSeconds(0.7));
+        With(dir, session, w =>
+        {
+            var clip = El<SeekBar>(w, "ClipSlider");
+            var y = clip.Band().Top + clip.Band().Height / 2;
+            clip.Press(new(clip.X(clip.SelectionEnd) + 4, y));
+            clip.MoveTo(new(0, y));
+            clip.Release(new(0, y));
+            clip.HideBubble();
+            Pump();
+            Assert.Equal(0.8, session.Steps[0].VideoEnd!.Value.TotalSeconds, 3);
+        });
+    });
+
     static IEnumerable<Button> Buttons(DependencyObject parent)
     {
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)

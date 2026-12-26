@@ -14,7 +14,9 @@ sealed class FrameStrip : IDisposable
     readonly Dispatcher ui = Dispatcher.CurrentDispatcher;
     readonly SortedList<long, BitmapSource> cache = [];
     readonly object gate = new();
-    List<long> wanted = [];
+    List<long> wanted = []; // まだ取り出していないもの
+    readonly HashSet<long> taken = []; // 取り出し中か、画面のスレッドへ渡している途中のもの
+    HashSet<long> showing = []; // 最後に頼まれたもの。いっぱいになっても捨てない
     Thread? worker;
     bool stopped;
 
@@ -28,15 +30,16 @@ sealed class FrameStrip : IDisposable
     /// <summary>times のコマを前から順に取り出す。前に頼んでまだのものは取りやめる。</summary>
     public void Want(IEnumerable<TimeSpan> times)
     {
-        var next = times.Select(t => t.Ticks).Where(t => !cache.ContainsKey(t)).Distinct().ToList();
+        var all = times.Select(t => t.Ticks).Distinct().ToList();
+        showing = [.. all];
         lock (gate)
         {
             if (stopped) return;
-            wanted = next;
+            var next = wanted = all.FindAll(t => !cache.ContainsKey(t) && !taken.Contains(t));
             if (next.Count == 0) return;
             if (worker == null)
             {
-                worker = new Thread(Work) { IsBackground = true, Name = "frame-strip", Priority = ThreadPriority.BelowNormal };
+                worker = new Thread(Work) { IsBackground = true, Name = "frame-strip" };
                 worker.Start();
             }
             else Monitor.Pulse(gate);
@@ -72,10 +75,17 @@ sealed class FrameStrip : IDisposable
                 lock (gate)
                 {
                     while (!stopped && wanted.Count == 0)
-                        if (!Monitor.Wait(gate, IdleClose) && wanted.Count == 0) { worker = null; return; }
+                        if (!Monitor.Wait(gate, IdleClose) && wanted.Count == 0)
+                        {
+                            reader?.Dispose(); // worker を外すと Stop が待たなくなるので、その前に閉じる
+                            reader = null;
+                            worker = null;
+                            return;
+                        }
                     if (stopped) return;
                     at = wanted[0];
                     wanted.RemoveAt(0);
+                    taken.Add(at);
                 }
                 reader ??= VideoClips.Reader.Open(video);
                 var small = Shrink(reader.Frame(TimeSpan.FromTicks(at)));
@@ -88,9 +98,12 @@ sealed class FrameStrip : IDisposable
 
     void Add(long at, BitmapSource image)
     {
-        if (stopped) return;
-        if (cache.Count >= MaxCached) // 遠いものから捨てる
-            cache.RemoveAt(at - cache.Keys[0] > cache.Keys[^1] - at ? 0 : cache.Count - 1);
+        lock (gate)
+        {
+            taken.Remove(at);
+            if (stopped) return;
+        }
+        if (cache.Count >= MaxCached && cache.Keys.Where(t => !showing.Contains(t)).Select(t => (long?)t).MaxBy(t => Math.Abs(t!.Value - at)) is { } far) cache.Remove(far); // 出していない、遠いものから捨てる
         cache[at] = image;
         Loaded?.Invoke();
     }
@@ -114,8 +127,12 @@ sealed class FrameStrip : IDisposable
             running = worker;
             Monitor.Pulse(gate);
         }
+        cache.Clear();
         if (wait) running?.Join(3000);
     }
+
+    /// <summary>裏のスレッドが動いているか。</summary>
+    public bool Running { get { lock (gate) return worker is { IsAlive: true }; } }
 
     public void Dispose() => Stop(wait: true);
 }

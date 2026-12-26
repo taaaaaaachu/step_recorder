@@ -114,7 +114,7 @@ public sealed class SeekBar : Slider
         set
         {
             look = value;
-            Height = value switch { SeekBarLook.Pins => 46, SeekBarLook.Film => 68, SeekBarLook.Wave => 54, SeekBarLook.Chapters => 42, _ => 28 };
+            Height = value switch { SeekBarLook.Pins => 46, SeekBarLook.Film => 68, SeekBarLook.Wave => 54, SeekBarLook.Chapters => 48, _ => 28 };
             InvalidateVisual();
         }
     }
@@ -146,6 +146,7 @@ public sealed class SeekBar : Slider
         if (width > 0 && height > 0) aspect = Math.Clamp((double)width / height, 0.3, 4);
         if (frames?.Video == path) return;
         if (frames != null) { frames.Stop(wait: false); oldFrames.Add(frames); }
+        oldFrames.RemoveAll(f => !f.Running);
         bubbleImage.Source = null;
         frames = new FrameStrip(path);
         frames.Loaded += () => { InvalidateVisual(); ShowBubbleFrame(); };
@@ -260,6 +261,8 @@ public sealed class SeekBar : Slider
     void DragRange(double x)
     {
         var t = Math.Round(Snapped(x), 3); // 端数で 0.1 秒小さく表示されないようにする
+        var original = drag == Drag.Start ? before.Start : before.End;
+        if (Math.Abs(x - X(original)) < 1 || Math.Abs(t - original) < 0.001) t = original; // 元の所に戻したら、変えていないことにする
         if (drag == Drag.Start) SelectionStart = t = Math.Max(Minimum, Math.Min(t, before.End - MinRange));
         else SelectionEnd = t = Math.Min(Maximum, Math.Max(t, before.Start + MinRange));
         Value = t;
@@ -318,12 +321,15 @@ public sealed class SeekBar : Slider
         return TimeSpan.FromSeconds(Math.Round(TimeAt(hover ?? 0) / q) * q);
     }
 
+    internal string BubbleTime => bubbleTime.Text;
+
     void ShowBubble()
     {
         if (hover is not { } x) return;
-        var time = TimeAt(x);
+        if (drag is Drag.Seek or Drag.Start or Drag.End) x = X(Value); // 吸い付きや区間の限界も入れた、実際に決まる時刻を出す
+        var time = drag == Drag.None ? TimeAt(x) : Value;
         bubbleTime.Text = TimeText.Position(TimeSpan.FromSeconds(time));
-        var pin = pins.FirstOrDefault(h => h.Area.Contains(hoverAt)).Numbers;
+        var pin = drag is Drag.Seek or Drag.Start or Drag.End ? null : pins.FirstOrDefault(h => h.Area.Contains(hoverAt)).Numbers;
         var near = pin != null ? markers.First(m => m.Number == (pin.Contains(selectedMarker) ? selectedMarker : pin[0])) : NearMarker(x);
         var text = look == SeekBarLook.Slim ? ""
             : near != null ? string.Join("\n", new[] { near.Number > 0 ? $"{near.Number}. {near.Screen}" : near.Screen, near.Text }.Where(s => s != ""))
@@ -530,7 +536,7 @@ public sealed class SeekBar : Slider
                     Dot(m, top, selected ? 5 : 3.5);
                     break;
                 case SeekBarLook.Wave: Dot(m, top + height + 7, selected ? 5 : 3); break;
-                case SeekBarLook.Chapters: dc.DrawRectangle(Brushes.White, null, new(x - (selected ? 1.5 : 0.75), top + 1, selected ? 3 : 1.5, height - 2)); break;
+                case SeekBarLook.Chapters: Dot(m, 42, selected ? 5 : 3); break;
                 default: Dot(m, 24, selected ? 3.5 : 2); break;
             }
         }

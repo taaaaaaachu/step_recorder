@@ -78,12 +78,24 @@ public class SeekBarTests
         bar.Release(new(bar.X(10) - 4, y));
         Assert.Empty(changes); // 押しただけ
 
+        // 1/1000 秒に収まらない端を、少し動かして元へ戻す
+        (bar.SelectionStart, bar.SelectionEnd) = (31.0 / 15, 40);
+        var grip = bar.X(31.0 / 15) - 4;
+        bar.Press(new(grip, y));
+        bar.MoveTo(new(grip + 30, y));
+        bar.MoveTo(new(grip + 0.4, y));
+        bar.Release(new(grip + 0.4, y));
+        Assert.Empty(changes);
+        Assert.Equal(31.0 / 15, bar.SelectionStart);
+        bar.SelectionStart = 10;
+
         bar.Press(new(bar.X(10) - 4, y));
         bar.MoveTo(new(bar.X(15) - 4, y));
         Assert.Equal(15, bar.Value, 6); // 動かしている端のコマを見せる
         bar.Release(new(bar.X(15) - 4, y));
         bar.Press(new(bar.X(40) + 4, y));
         bar.MoveTo(new(0, y)); // 開始より前へは行かない
+        Assert.Equal("0:16.0", bar.BubbleTime); // 吹き出しは、マウスではなく端の時刻
         bar.Release(new(0, y));
         Assert.Equal(2, changes.Count);
         Assert.Equal(15, changes[0].Item1!.Value, 6);
@@ -136,6 +148,43 @@ public class SeekBarTests
         (bar.IsSelectionRangeEnabled, bar.SelectionStart, bar.SelectionEnd) = (true, 15, 45);
         Assert.False(moved.SequenceEqual(Render(bar)), "区間が出ない");
     });
+
+    /// <summary>コマがたくさんたまっても、出しているコマは捨てず、出そろえば取り出しが止まる。</summary>
+    [Fact]
+    public async Task コマがいっぱいになっても取り出しは止まる()
+    {
+        var dir = Directory.CreateTempSubdirectory("sr-strip-").FullName;
+        var video = Path.Combine(dir, "v.mp4");
+        await VideoRecorder.Encode(video, 64, 64, Enumerable.Range(0, 60).Select(i => (Nv12.FromBgra(new byte[64 * 64 * 4], 64, 64), TimeSpan.FromSeconds(i / 15.0))));
+        WpfThread.Run(() =>
+        {
+            using var strip = new FrameStrip(video);
+            var loaded = 0;
+            strip.Loaded += () => loaded++;
+            void Settle(Func<bool> done)
+            {
+                var until = DateTime.UtcNow.AddSeconds(30);
+                while (!done() && DateTime.UtcNow < until) Dispatcher.CurrentDispatcher.Invoke(() => Thread.Sleep(10), DispatcherPriority.Background);
+                Assert.True(done(), $"{loaded} 枚で止まった");
+            }
+            TimeSpan[] edges = [.. new[] { 0, 0.05, 0.1, 3.8, 3.85, 3.9 }.Select(TimeSpan.FromSeconds)];
+            var middle = Enumerable.Range(0, 320).Select(i => TimeSpan.FromSeconds(1 + i * 0.005)).ToList();
+            strip.Want(edges);
+            Settle(() => loaded == 6);
+            strip.Want(middle);
+            Settle(() => loaded == 326);
+            void Again() => strip.Want(edges); // 画面は、1 枚届くたびに描き直して頼み直す
+            strip.Loaded += Again;
+            Again();
+            Settle(() => edges.All(t => strip.Exact(t) != null));
+            var before = loaded;
+            Dispatcher.CurrentDispatcher.Invoke(() => Thread.Sleep(300), DispatcherPriority.Background);
+            Dispatcher.CurrentDispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            Assert.Equal(before, loaded);
+            Settle(() => !strip.Running); // しばらく頼まれなければ、動画のファイルを閉じる
+        });
+        Directory.Delete(dir, true);
+    }
 
     /// <summary>コマが裏で取り出され、帯に並ぶ。閉じたあとはファイルを消せる。</summary>
     [Fact]
