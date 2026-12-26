@@ -187,7 +187,8 @@ public sealed class SeekBar : Slider
 
     void DragRange(double x)
     {
-        var t = Math.Round(Snapped(x), 3); // 端数で 0.1 秒小さく表示されないようにする
+        var t = Snapped(x);
+        if (!markers.Any(m => m.Number > 0 && m.Time == t)) t = Math.Round(t, 3); // 端数で 0.1 秒小さく表示されないようにする。目印の時刻は、前後が入れ替わらないようそのまま使う
         var original = drag == Drag.Start ? before.Start : before.End;
         t = drag == Drag.Start ? Math.Max(Minimum, Math.Min(t, before.End - MinRange)) : Math.Min(Maximum, Math.Max(t, before.Start + MinRange));
         if (Math.Abs(x - X(original)) < 1 || Math.Abs(t - original) < 0.001) t = original; // 元の所に戻したら、変えていないことにする

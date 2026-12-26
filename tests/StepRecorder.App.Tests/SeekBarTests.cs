@@ -109,6 +109,30 @@ public class SeekBarTests
     });
 
     [Fact]
+    public void 区間の端を目印に吸い付かせると_目印の時刻そのままになる() => WpfThread.Run(() =>
+    {
+        const double At = 20.0334567;
+        var bar = Make();
+        bar.Markers = [new(At, 1, "一覧", "", Red)];
+        (double?, double?) changed = default;
+        bar.RangeChanged += (a, b) => changed = (a, b);
+        (bar.IsSelectionRangeEnabled, bar.SelectionStart, bar.SelectionEnd) = (true, 10, 40);
+        void Drag(double from, double to, double grip)
+        {
+            var y = On(bar, 0).Y;
+            bar.Press(new(bar.X(from) + grip, y));
+            bar.MoveTo(new(bar.X(to) + grip + 2, y));
+            bar.Release();
+        }
+        Drag(10, At, -4);
+        Assert.Equal((At, null), changed);
+        bar.SelectionStart = 10;
+        Drag(40, At, 4);
+        Assert.Equal((null, At), changed);
+        bar.HideBubble();
+    });
+
+    [Fact]
     public void 一コマまで縮めた区間の端をさらに縮めても_変えたことにしない() => WpfThread.Run(() =>
     {
         var bar = Make();
