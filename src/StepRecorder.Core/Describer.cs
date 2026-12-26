@@ -29,7 +29,7 @@ public static class Describer
     }
 
     static string Target(ElementInfo? e, string noun) =>
-        string.IsNullOrWhiteSpace(e?.Name) ? $"入力{noun}" : $"『{e.Name}』{noun}";
+        string.IsNullOrWhiteSpace(e?.Name) ? $"入力{noun}" : $"『{e.Name.ReplaceLineEndings(" ")}』{noun}";
 
 
     /// <summary>UIA の ControlType 名(英語)を説明文用の名詞にする。</summary>

@@ -102,7 +102,7 @@ public static class Export
             <h1>{{H(Title(s))}}</h1>
 
             """);
-        sb.Append("<table class=\"evidence\">\n");
+        sb.Append(EvidenceTable + "\n");
         foreach (var (label, value) in EvidenceRows(s)) sb.Append($"<tr><th>{H(label)}</th><td>{H(value)}</td></tr>\n");
         sb.Append("</table>\n");
         foreach (var (sec, i) in Sections(s, mode).Select((x, i) => (x, i + 1)))
@@ -410,8 +410,34 @@ public static class Export
     /// ファイルにしてもらう(ポスターは mp4 のときだけ。GIF では null)。
     /// </summary>
     public static void ExportForDistribution(Session s, string srcDir, string outDir, GroupMode mode, ClipFormat format,
-        Action<Step, string, string?> makeClip) =>
-        File.WriteAllText(Path.Combine(outDir, HtmlFile), ToHtml(Distribute(s, srcDir, outDir, mode, format, makeClip), mode));
+        Action<Step, string, string?> makeClip)
+    {
+        var again = IsDistribution(outDir);
+        var copy = Distribute(s, srcDir, outDir, mode, format, makeClip);
+        File.WriteAllText(Path.Combine(outDir, HtmlFile), ToHtml(copy, mode));
+        if (again) DeleteUnused(copy, outDir);
+    }
+
+    /// <summary>dir が前に配布用に書き出したフォルダか。</summary>
+    public static bool IsDistribution(string dir) =>
+        !IsRecording(dir) && Path.Combine(dir, HtmlFile) is var html && File.Exists(html) && File.ReadAllText(html).Contains(EvidenceTable);
+
+    /// <summary>前の書き出しのうち、今回使わなかった画像・動画を消す(消したステップのものを渡してしまわないように)。書き出しで付ける名前のものに限る。</summary>
+    static void DeleteUnused(Session copy, string outDir)
+    {
+        // GIF にはポスターが無い
+        var used = copy.Steps.SelectMany(st => st.VideoFile is { } video ? video.EndsWith(".gif") ? [video] : new[] { video, st.ImageFile } : [st.ImageFile])
+            .Select(f => Path.GetFullPath(Path.Combine(outDir, f))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var (folder, name) in new[] { ("images", @"^\d{4,}(-\d{17})?\.png$"), ("clips", @"^\d{4,}\.(mp4|gif|png)$") })
+        {
+            var path = Path.GetFullPath(Path.Combine(outDir, folder));
+            if (!Directory.Exists(path)) continue;
+            foreach (var file in Directory.GetFiles(path))
+                if (!used.Contains(file) && System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(file), name)) File.Delete(file);
+        }
+    }
+
+    const string EvidenceTable = "<table class=\"evidence\">";
 
     /// <summary>
     /// 配布用に、画像と動画を data: URI で埋め込んだ HTML 1 ファイル(htmlPath)だけを書き出す。中身は ExportForDistribution と同じ。

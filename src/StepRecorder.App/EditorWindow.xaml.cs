@@ -1127,7 +1127,8 @@ public partial class EditorWindow : Window
             MessageBox.Show(this, "そのフォルダには記録が入っています。上書きして元の画像を失わないよう、別のフォルダを選んでください。", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        if (File.Exists(System.IO.Path.Combine(outDir, Export.HtmlFile)) && MessageBox.Show(this, $"そのフォルダには {Export.HtmlFile} があります。上書きしますか?",
+        if (File.Exists(System.IO.Path.Combine(outDir, Export.HtmlFile)) && MessageBox.Show(this, $"そのフォルダには {Export.HtmlFile} があります。上書きしますか?"
+                + (Export.IsDistribution(outDir) ? "\n前に書き出した画像・動画のうち、今回使わないものは消します。" : ""),
                 "step_recorder", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         ExportForDistribution(System.IO.Path.Combine(outDir, Export.HtmlFile),
             (snapshot, mode, format, makeClip) => Export.ExportForDistribution(snapshot, dir, outDir, mode, format, makeClip));

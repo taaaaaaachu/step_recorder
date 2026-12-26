@@ -115,6 +115,14 @@ public class RecordingTests
     }
 
     [Fact]
+    public void 部品名に改行があっても_1つの手順になる()
+    {
+        var rec = new Recording(new Session());
+        var st = rec.AddStep(CaptureTrigger.Manual, Win, "images/0001.png", 1, 1, DateTimeOffset.Now, new() { Kind = OperationKind.Click, Element = new("受注\r\n入力", "Button", "", null) });
+        Assert.Equal(["『受注 入力』ボタンをクリック"], Export.LinesOf(st));
+    }
+
+    [Fact]
     public void Windowsの暦が和暦でも_西暦で書く()
     {
         var before = System.Globalization.CultureInfo.CurrentCulture;
@@ -475,6 +483,39 @@ public class VideoExportTests
         {
             if (Directory.Exists(src)) Directory.Delete(src, true);
             if (Directory.Exists(dst)) Directory.Delete(dst, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // 前の index.html が、書き出したものではない
+    public void 書き出し直すと_使わなくなった画像と動画だけを消す(bool ours)
+    {
+        var src = Path.Combine(Path.GetTempPath(), "sr-src-" + Guid.NewGuid());
+        var dst = Path.Combine(Path.GetTempPath(), "sr-dst-" + Guid.NewGuid());
+        try
+        {
+            var s = Sample();
+            Directory.CreateDirectory(Path.Combine(src, "images"));
+            foreach (var st in s.Steps) File.WriteAllText(Path.Combine(src, st.ImageFile), "");
+            void Write(ClipFormat format) => Export.ExportForDistribution(s, src, dst, GroupMode.Sequence, format, (_, clip, poster) =>
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(clip)!);
+                foreach (var f in new[] { clip, poster }) if (f != null) File.WriteAllText(f, "");
+            });
+            Write(ClipFormat.Mp4);
+            foreach (var f in new[] { "images/0009-20261121090500123.png", "images/logo.png", "clips/memo.mp4" }) File.WriteAllText(Path.Combine(dst, f), "");
+            if (!ours) File.WriteAllText(Path.Combine(dst, Export.HtmlFile), "<html></html>");
+            Assert.Equal(ours, Export.IsDistribution(dst));
+            s.Steps.RemoveAll(st => st.VideoFile == null);
+            Write(ClipFormat.Gif);
+            var left = Directory.GetFiles(dst, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(dst, f).Replace('\\', '/')).Order(StringComparer.Ordinal);
+            Assert.Equal(ours ? ["clips/0002.gif", "clips/memo.mp4", "images/logo.png", "index.html"]
+                : ["clips/0002.gif", "clips/0002.mp4", "clips/0002.png", "clips/memo.mp4", "images/0001.png", "images/0009-20261121090500123.png", "images/logo.png", "index.html"], left);
+        }
+        finally
+        {
+            foreach (var d in new[] { src, dst }) if (Directory.Exists(d)) Directory.Delete(d, true);
         }
     }
 
