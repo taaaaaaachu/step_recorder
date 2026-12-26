@@ -73,7 +73,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>画面の入力を設定に保存する。hotkeys が false ならショートカットキーは前のまま。出力先が空なら前のまま。</summary>
-    void WriteSettings(bool hotkeys) => settings = Settings.Update(Settings.DefaultPath, s =>
+    void WriteSettings(bool hotkeys, bool quiet = false) => Save(s =>
     {
         s.DefaultMode = ModeManual.IsChecked == true ? RecordMode.Manual
             : ModeRecord.IsChecked == true ? RecordMode.Video : RecordMode.Click;
@@ -88,7 +88,22 @@ public partial class MainWindow : Window
         s.GroupMode = (GroupMode)Group.SelectedIndex;
         s.CaptureCursor = CaptureCursor.IsChecked == true;
         s.Fps = FrameRate.Choices[Math.Max(0, Fps.SelectedIndex)];
-    });
+    }, quiet);
+
+    bool saveWarned;
+
+    /// <summary>設定を変えて保存する。書けなくても、この起動の間は変えた設定で動かす(知らせるのは最初だけ。quiet なら知らせない)。</summary>
+    void Save(Action<Settings> change, bool quiet = false)
+    {
+        try { settings = Settings.Update(Settings.DefaultPath, change); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            change(settings);
+            if (quiet || saveWarned) return;
+            saveWarned = true;
+            Fail($"設定を保存できませんでした。今回だけこの設定で続けます。\n{e.Message}");
+        }
+    }
 
     bool Fail(string message)
     {
@@ -150,14 +165,14 @@ public partial class MainWindow : Window
     {
         CloseBadge();
         // 記録を始めなくても残す。閉じるときは知らせを出さず、使えないショートカットキーと空の出力先は前のままにする
-        WriteSettings(hotkeys: HotkeyError() == null);
+        WriteSettings(hotkeys: HotkeyError() == null, quiet: true);
         base.OnClosed(e);
     }
 
     /// <summary>記録開始を待たず、切り替えたらすぐ保存する(次回の起動から効く)。</summary>
     void AutoUpdate_Click(object sender, RoutedEventArgs e)
     {
-        settings = Settings.Update(Settings.DefaultPath, s => s.AutoUpdate = AutoUpdate.IsChecked == true);
+        Save(s => s.AutoUpdate = AutoUpdate.IsChecked == true);
     }
 
     async void CheckUpdate_Click(object sender, RoutedEventArgs e)

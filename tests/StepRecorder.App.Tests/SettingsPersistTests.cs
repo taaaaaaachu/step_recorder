@@ -14,8 +14,40 @@ public sealed class SettingsPersistTests : IDisposable
 
     public void Dispose()
     {
-        Close(app, "開く:"); // 最後に出す、記録を開く画面(出る前に終わることもある)
+        Close(app, "開く:", "設定を保存できませんでした"); // 最後に出す、記録を開く画面(出る前に終わることもある)
         if (Directory.Exists(profile)) Directory.Delete(profile, true);
+    }
+
+    [DesktopFact]
+    public void 設定を書けなくても_知らせて続ける()
+    {
+        var path = Path.Combine(profile, @"AppData\Roaming\step_recorder\settings.json");
+        MakeProfile(profile, new Settings { OutputDir = profile, AutoUpdate = false, Fps = 30 });
+        File.SetAttributes(path, FileAttributes.ReadOnly);
+        try
+        {
+            app = Open(AppExe, profile: profile);
+            var main = app.MainWindowHandle;
+            Assert.Equal(profile, ValueOf(main, "OutputDir"));
+            var open = (InvokePattern)Find(main, new PropertyCondition(AutomationElement.NameProperty, "記録を開く...")).GetCurrentPattern(InvokePattern.Pattern);
+            _ = Task.Run(open.Invoke); // 知らせが出ている間は返らないことがある
+            AutomationElement? Dialog(bool notice) => Shown() is { } d && notice == (d.FindFirst(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text)) is { } t
+                && t.Current.Name.Contains("設定を保存できませんでした")) ? d : null;
+            AutomationElement? Shown() => AutomationElement.RootElement.FindFirst(TreeScope.Children, new AndCondition(
+                new PropertyCondition(AutomationElement.ProcessIdProperty, app.Id), new PropertyCondition(AutomationElement.ClassNameProperty, "#32770")))
+                ?? AutomationElement.FromHandle(main).FindFirst(TreeScope.Children, new PropertyCondition(AutomationElement.ClassNameProperty, "#32770"));
+            foreach (var notice in new[] { true, false }) // 知らせのあとは、記録を開く画面
+            {
+                Assert.True(Until(() => Dialog(notice) != null), notice ? "知らせが出ない" : "続きが動かない");
+                Wait(500); // 出たダイアログの見張り(DialogWatch)が文言を読み終えるまで
+                ((WindowPattern)Dialog(notice)!.GetCurrentPattern(WindowPattern.Pattern)).Close();
+            }
+            Assert.True(Until(() => Shown() == null), "閉じない");
+            app.CloseMainWindow();
+            Assert.True(app.WaitForExit(5000), "閉じない");
+            Assert.Equal(0, app.ExitCode);
+        }
+        finally { File.SetAttributes(path, FileAttributes.Normal); }
     }
 
     [DesktopFact]

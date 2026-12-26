@@ -6,7 +6,7 @@ public static class Describer
     public static string Describe(Operation op) => op.Kind switch
     {
         OperationKind.Click => DescribeClick(op),
-        OperationKind.TextInput => $"{Target(op.Element, "欄")}に「{op.Text}」と入力",
+        OperationKind.TextInput => $"{Target(op.Element, "欄")}に「{op.Text?.ReplaceLineEndings("⏎")}」と入力",
         OperationKind.KeyPress => $"{op.Keys} を押す",
         _ => "",
     };

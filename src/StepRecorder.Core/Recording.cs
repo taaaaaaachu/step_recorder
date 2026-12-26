@@ -3,6 +3,8 @@ namespace StepRecorder.Core;
 /// <summary>記録中のセッションにステップと操作を積む。</summary>
 public sealed class Recording(Session session)
 {
+    readonly Step? before = session.Steps.LastOrDefault(); // 続けて記録する前の、最後のステップ
+
     public Session Session { get; } = session;
 
     public int NextId => Session.Steps.Count == 0 ? 1 : Session.Steps.Max(s => s.Id) + 1;
@@ -80,11 +82,11 @@ public sealed class Recording(Session session)
         return step;
     }
 
-    /// <summary>直近のステップに操作を足す。ステップがまだ無ければ捨てて false。</summary>
+    /// <summary>直近のステップに操作を足す。この記録で撮ったステップがまだ無ければ捨てて false。</summary>
     public bool AddOperation(Operation op)
     {
-        if (Session.Steps.Count == 0) return false;
-        Append(Session.Steps[^1], op);
+        if (Session.Steps.LastOrDefault() is not { } last || last == before) return false;
+        Append(last, op);
         return true;
     }
 

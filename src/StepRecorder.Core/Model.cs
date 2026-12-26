@@ -18,7 +18,16 @@ public enum OperationKind { Click, TextInput, KeyPress }
 
 public enum MouseButton { Left, Right, Middle }
 
-public sealed record WindowInfo(string Title, string ClassName, string ProcessName);
+public sealed record WindowInfo(string Title, string ClassName, string ProcessName)
+{
+    const string Wpf = "HwndWrapper[";
+
+    public static bool IsWpf(string className) => className.StartsWith(Wpf, StringComparison.Ordinal);
+
+    /// <summary>ウィンドウの種類。WPF のクラス名「HwndWrapper[アプリ;スレッド;GUID]」の GUID は、ウィンドウを作るたびに変わるので除く。</summary>
+    public static string KindOf(string className) =>
+        IsWpf(className) && className.LastIndexOf(';') is > 0 and var i ? className[..i] : className;
+}
 
 /// <summary>UI Automation で取れた部品の情報。Rect は画像内の座標。</summary>
 public sealed record ElementInfo(string Name, string ControlType, string AutomationId, PixelRect? Rect)

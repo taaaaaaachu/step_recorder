@@ -30,12 +30,15 @@ public static class Export
         return s.Steps.GroupBy(ScreenOf).Select(g => new Section(g.Key.Name, g.ToList())).ToList();
     }
 
-    public static Screen ScreenOf(Step st) => new(st.Window.ProcessName, st.Window.ClassName, st.ScreenName);
+    public static Screen ScreenOf(Step st) => new(st.Window.ProcessName, WindowInfo.KindOf(st.Window.ClassName), st.ScreenName);
 
     public static IEnumerable<string> LinesOf(Step st) =>
         st.Description.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
-    public static string Title(Session s) => $"{s.TargetName} 操作記録 ({s.CreatedAt:yyyy-MM-dd})";
+    public static string Title(Session s) => $"{s.TargetName} 操作記録 ({Date(s, "yyyy-MM-dd")})";
+
+    /// <summary>記録した日時。Windows の暦が和暦でも西暦で書く。</summary>
+    static string Date(Session s, string format) => s.CreatedAt.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>冒頭に載せるエビデンス情報の表の行。空の項目は載せない。</summary>
     public static IReadOnlyList<(string Label, string Value)> EvidenceRows(Session s)
@@ -46,7 +49,7 @@ public static class Export
         [
             ("対象アプリ", e.AppFile),
             ("バージョン", e.AppVersion),
-            ("記録日時", $"{s.CreatedAt:yyyy-MM-dd HH:mm}"),
+            ("記録日時", Date(s, "yyyy-MM-dd HH:mm")),
             ("PC名", e.MachineName),
             ("OS", e.Os),
             ("画面", screen),
