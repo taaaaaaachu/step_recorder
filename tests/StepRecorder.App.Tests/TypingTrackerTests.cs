@@ -492,6 +492,37 @@ public class TypingTrackerTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void 送信したあとに離れたり_確定が遅れて値に入ったりしても_次の入力は別になる(bool leave)
+    {
+        values["ID"] = "こんにちは"; Type(Id, Id, 1);
+        Add(tracker.FlushComposition());
+        tracker.Probe(Id with { Value = "" }, 2);
+        values["ID"] = "";
+        if (leave) tracker.Leave(3); // 一時停止など、操作として残らないもの
+        Type(Id with { Value = "" }, Id with { Value = "" }, Stopwatch.Frequency);
+        Assert.Null(tracker.FlushComposition()); // まだ値に入っていない
+        values["ID"] = "はい";
+        Assert.Equal(("はい", true), tracker.FlushComposition() is { } t ? (t.Value, t.NewCell) : default);
+        values["ID"] = "はいと"; Type(Id, Id, Stopwatch.Frequency + 1);
+        Assert.False(tracker.Flush()?.NewCell); // 続きは1つにまとめる
+    }
+
+    [Theory]
+    [InlineData(true)] // まだ編集欄が開いていない
+    [InlineData(false)] // 処理するときの欄が分からない
+    public void 次のセルの値を_前のセルの値として読まない(bool cell)
+    {
+        values["ID"] = "1"; Type(Cell, Id, 1);
+        Add(tracker.FlushComposition()); tracker.Confirm(Id, 2, false);
+        Assert.Null(tracker.FlushComposition());
+        values["ID"] = "2";
+        var next = Field("次のセル", input: false);
+        Assert.Null(tracker.Type(next, cell ? next : null, 3));
+    }
+
+    [Theory]
     [InlineData(true)] // 編集欄を使い回す表
     [InlineData(false)]
     public void 日本語入力のままEnterで次のセルへ移っても_どちらも残る(bool reuse)

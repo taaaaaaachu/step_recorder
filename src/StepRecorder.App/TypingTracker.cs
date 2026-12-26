@@ -29,7 +29,7 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
     string alsoLeft = ""; // 離れるキーを押したときに見えていた欄が、最後に打った欄と違えば、その欄。どちらを離れたか分からない
     bool canceled; // 日本語入力の取り消しで、空に戻ったかもしれない
     bool newCell; // typing は、表のセルから打ち始めた
-    bool resent; // 日本語入力のまま送信した。次の入力は、同じ欄でも別のもの
+    string resent = ""; // 日本語入力のまま送信した欄。その欄の次の入力は、前とは別のもの
     string cellEditor = ""; // 表のセルに打ったときの編集欄
     (string Id, string Value) known = ("", ""); // 値が分かっている欄と、その値
     (string Id, string Value) seen = ("", ""); // 打っている間に見えた、欄の最後の値
@@ -48,7 +48,7 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
         TypedInput? done = null;
         if (confirmed && typing != null && field != null && field.Differs(typing) && IsCell(field)) // 日本語入力の Enter で確定して、次のセルへ移った
         {
-            if (now?.Id != typing.Id) done = Flush(); // 同じ編集欄を使い回していれば、もう次のセルの値になっている
+            if (now is { IsInput: true } && now.Differs(typing)) done = Flush(); // 編集欄を使い回していれば、もう次のセルの値かもしれない
             (typing, newCell, confirmed) = (null, false, false);
         }
         if (typing != null && field is { IsInput: true } && field.Differs(typing)) // 候補の項目などへ移っただけなら、元の欄のまま
@@ -96,7 +96,7 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
     void Probe(FocusedField field, string? v, bool typed)
     {
         if (confirmed && v == "" && field.Id == lastField?.Id && known.Id == field.Id && known.Value != "") // 日本語入力のまま送信した
-            (typing, resent, confirmed, known) = (null, true, false, (field.Id, ""));
+            (typing, resent, confirmed, known) = (null, field.Id, false, (field.Id, ""));
         if (v == null || !field.IsInput || field.Password || field.Id == "" || field.Id != left.Id && field.Id != alsoLeft) return;
         if (entered && v == "" && known.Id == field.Id && known.Value != "") (left, alsoLeft) = (("", 0), "");
         if (v == "" || !typed && typing == null) known = (field.Id, v); // 打った時点の値は、離れたときに読んだ値より古いことがある
@@ -127,9 +127,9 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
     {
         (confirmed, composing) = (true, false);
         if (typing is not { } t) return null;
-        var before = (t, started, newCell);
+        var before = (t, started, newCell, resent);
         if (Flush(sent: true) is { Value: not "" } done) return done;
-        (typing, started, newCell) = before;
+        (typing, started, newCell, resent) = before;
         unsure = true; // 送信して空になっただけかもしれない
         return null;
     }
@@ -179,7 +179,7 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
         if (origin is { IsInput: true, Password: false, Id: not "" } && value(origin) is { } v) known = (origin.Id, v);
         alsoLeft = field != null && field.Id != origin.Id ? field.Id : "";
         lastField = null;
-        (cellEditor, newCell, resent, focus, confirmed, composing) = ("", false, false, ("", 0), false, false);
+        (cellEditor, newCell, focus, confirmed, composing) = ("", false, ("", 0), false, false);
     }
 
     /// <summary>区切りのキー vk を field で押した。打たずに通り過ぎた欄と見分けるため、値を覚える。欄を離れうるかを返す。</summary>
@@ -214,8 +214,7 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
         seen = ("", "");
         if (v == null || unsure && (v == "" && !empty || Unchanged(field, v))) return null; // 空になったのは、登録などで消えただけかもしれない
         known = (field.Id, v);
-        cell |= resent;
-        resent = false;
+        if (resent != "" && resent == field.Id) (cell, resent) = (true, "");
         return new(field, v, started, cell);
     }
 
