@@ -201,7 +201,7 @@ public sealed class VideoE2ETests : IDisposable
         Wait(1500);
         var at = rec.CurrentTime;
         Wait(300);
-        Assert.Equal(at, rec.CurrentTime); // 目盛りに使う時刻も止まる
+        Assert.Equal(at, rec.CurrentTime); // 目印に使う時刻も止まる
         window.Paint(Colors.Lime);
         Wait(200);
         Volatile.Write(ref paused, false);

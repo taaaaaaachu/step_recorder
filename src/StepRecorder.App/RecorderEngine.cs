@@ -663,7 +663,7 @@ sealed class RecorderEngine
         var step = rec.AddStep(trigger, taken.Window, file,
             shot.Image.PixelWidth, shot.Image.PixelHeight, taken.Time, op);
         step.Crop = shot.Crop; // 画像はアプリ全体。ダイアログなどを操作したときは、そのウィンドウだけが見えるようにトリミングしておく
-        if (full != null) (step.VideoTime, step.TimelineVideo) = (full.TimeAt(taken.At), fullVideo!.File); // 録画モードなら、編集画面のタイムラインに目盛りを付ける
+        if (full != null) (step.VideoTime, step.TimelineVideo) = (full.TimeAt(taken.At), fullVideo!.File); // 録画モードなら、編集画面のタイムラインに目印を付ける
         unsaved = true;
         StepCountChanged?.Invoke(rec.Session.Steps.Count);
         return step;

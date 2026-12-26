@@ -109,6 +109,25 @@ public class SeekBarTests
     });
 
     [Fact]
+    public void 一コマまで縮めた区間の端をさらに縮めても_変えたことにしない() => WpfThread.Run(() =>
+    {
+        var bar = Make();
+        var changes = 0;
+        bar.RangeChanged += (_, _) => changes++;
+        (bar.IsSelectionRangeEnabled, bar.MinRange) = (true, TimeSpan.FromSeconds(1.0 / 15).TotalSeconds);
+        for (var i = 1; i < 200; i++)
+        {
+            (bar.SelectionStart, bar.SelectionEnd) = (TimeSpan.FromSeconds(i / 15.0).TotalSeconds, TimeSpan.FromSeconds((i + 1) / 15.0).TotalSeconds);
+            var (x, y) = (bar.X(bar.SelectionEnd) + 6, On(bar, 0).Y);
+            bar.Press(new(x, y));
+            bar.MoveTo(new(x - 20, y));
+            bar.Release();
+        }
+        Assert.Equal(0, changes);
+        bar.HideBubble();
+    });
+
+    [Fact]
     public void とても広くても_長さが無くても描ける() => WpfThread.Run(() =>
     {
         foreach (var (width, max) in new[] { (624.0, 0.0), (20, 60), (8000, 36000) })
@@ -136,7 +155,7 @@ public class SeekBarTests
     });
 
     /// <summary>コマがたくさんたまっても、出しているコマは捨てず、出そろえば取り出しが止まる。</summary>
-    [Fact]
+    [DesktopFact]
     public async Task コマがいっぱいになっても取り出しは止まる()
     {
         var dir = Directory.CreateTempSubdirectory("sr-strip-").FullName;
@@ -173,7 +192,7 @@ public class SeekBarTests
     }
 
     /// <summary>コマが裏で取り出され、帯に並ぶ。閉じたあとはファイルを消せる。</summary>
-    [Fact]
+    [DesktopFact]
     public async Task フィルムには動画のコマが並ぶ()
     {
         var dir = Directory.CreateTempSubdirectory("sr-film-").FullName;

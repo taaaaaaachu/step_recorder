@@ -231,6 +231,24 @@ public class EditorWindowTests
         });
     });
 
+    [DesktopFact]
+    public void 選んだステップと同じ時刻のフレームは_そのステップの後に入る() => InDir(dir =>
+    {
+        var session = Make(dir, 1);
+        Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, "video.mp4"), 640, 480, Enumerable.Range(0, 60).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 15.0))))).GetAwaiter().GetResult();
+        session.Videos.Add(new() { File = "video.mp4" });
+        // 秒の小数にして戻すと、前にずれる時刻
+        var at = Enumerable.Range(0, 100000).Select(i => TimeSpan.FromTicks(20000001 + i)).First(t => TimeSpan.FromSeconds(t.TotalSeconds) < t);
+        (session.Steps[0].VideoTime, session.Steps[0].TimelineVideo) = (at, "video.mp4");
+        var first = session.Steps[0];
+        With(dir, session, w =>
+        {
+            Buttons(w).First(b => b.Content as string == "このフレームをステップに追加").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Pump();
+            Assert.Equal((2, 0, at), (session.Steps.Count, session.Steps.IndexOf(first), session.Steps[1].VideoTime));
+        });
+    });
+
     static IEnumerable<Button> Buttons(DependencyObject parent)
     {
         for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)

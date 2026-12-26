@@ -50,7 +50,6 @@ public sealed class SeekBar : Slider
 
     public SeekBar()
     {
-        IsMoveToPointEnabled = true;
         Height = 68;
         FocusVisualStyle = null; // 現在位置の時刻の色で示す
         var text = new StackPanel { MaxWidth = 240 };
@@ -190,9 +189,10 @@ public sealed class SeekBar : Slider
     {
         var t = Math.Round(Snapped(x), 3); // 端数で 0.1 秒小さく表示されないようにする
         var original = drag == Drag.Start ? before.Start : before.End;
+        t = drag == Drag.Start ? Math.Max(Minimum, Math.Min(t, before.End - MinRange)) : Math.Min(Maximum, Math.Max(t, before.Start + MinRange));
         if (Math.Abs(x - X(original)) < 1 || Math.Abs(t - original) < 0.001) t = original; // 元の所に戻したら、変えていないことにする
-        if (drag == Drag.Start) SelectionStart = t = Math.Max(Minimum, Math.Min(t, before.End - MinRange));
-        else SelectionEnd = t = Math.Min(Maximum, Math.Max(t, before.Start + MinRange));
+        if (drag == Drag.Start) SelectionStart = t;
+        else SelectionEnd = t;
         Value = t;
     }
 

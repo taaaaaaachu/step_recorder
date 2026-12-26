@@ -832,12 +832,15 @@ public partial class EditorWindow : Window, ISessionGuard
 
     void TimeSlider_RangeChanged(double? start, double? end)
     {
-        if (start is { } a) rangeStart = TimeSpan.FromSeconds(a);
-        if (end is { } b) rangeEnd = TimeSpan.FromSeconds(b);
+        if (start is { } a) rangeStart = TimeOf(a);
+        if (end is { } b) rangeEnd = TimeOf(b);
         ShowRange();
     }
 
-    TimeSpan SliderTime => TimeSpan.FromSeconds(TimeSlider.Value);
+    /// <summary>シークバーの値を時刻に戻す。TimeSpan.FromSeconds は端数を切り捨て、元の時刻よりわずかに前になることがある。</summary>
+    static TimeSpan TimeOf(double seconds) => TimeSpan.FromTicks((long)Math.Round(seconds * TimeSpan.TicksPerSecond));
+
+    TimeSpan SliderTime => TimeOf(TimeSlider.Value);
 
     /// <summary>シークバーを動かす(全編の表示には切り替えない)。</summary>
     void MoveSlider(TimeSpan t)
@@ -1007,7 +1010,7 @@ public partial class EditorWindow : Window, ISessionGuard
     /// <summary>全編から切り出した動画のステップか。</summary>
     bool IsFromFull(Step s) => session.FullVideo(s.VideoFile) != null;
 
-    TimeSpan ClipTime => TimeSpan.FromSeconds(ClipSlider.Value);
+    TimeSpan ClipTime => TimeOf(ClipSlider.Value);
 
     /// <summary>選んでいる動画のステップの、動画ファイルのフレームレート(コマ送りの単位)。</summary>
     int ClipFps => Current?.VideoFile is { } video ? RecordedFps(video) ?? FrameRate.Default : FrameRate.Default;
@@ -1083,7 +1086,7 @@ public partial class EditorWindow : Window, ISessionGuard
 
     void ClipSlider_RangeChanged(double? start, double? end)
     {
-        SetClipRange(start is { } a ? TimeSpan.FromSeconds(a) : null, end is { } b ? TimeSpan.FromSeconds(b) : null);
+        SetClipRange(start is { } a ? TimeOf(a) : null, end is { } b ? TimeOf(b) : null);
         if (Current is { VideoFile: not null } s) ShowClipRange(s); // 変えられなかったときは、動かした端を戻す
     }
 
@@ -1105,7 +1108,7 @@ public partial class EditorWindow : Window, ISessionGuard
         s.VideoStart = start < OneFrame ? null : start;
         s.VideoEnd = clipDuration - end < OneFrame ? null : end;
         if (poster is { } p) SetPoster(s, p.File);
-        if (IsFromFull(s)) s.VideoTime = start; // タイムラインの目盛りと、選んだときに飛ぶ位置
+        if (IsFromFull(s)) s.VideoTime = start; // タイムラインの目印と、選んだときに飛ぶ位置
         RefreshList(CurrentIndex);
         ShowClipRange(s); // 一覧の行(record)が前と同じ値だと選び直しにならず、ShowStep が呼ばれない
     }
