@@ -262,6 +262,27 @@ public sealed class BrowserE2ETests : IDisposable
         Assert.Equal(["氏名=ab"], Inputs(Stop(engine)));
     }
 
+    [ChromeFact]
+    public void チェックボックスの上のSpaceは_キー操作として残り_伏せられない()
+    {
+        var hwnd = OpenPage();
+        ClickOn(hwnd, "who");
+        var engine = Record();
+        engine.ToggleClip();
+        Wait(1000);
+        for (var i = 0; i < 3; i++) { PressKeys(hwnd, Tab); Wait(100); }
+        Wait(300);
+        PressKeys(hwnd, Space);
+        Wait(200);
+        PressKeys(hwnd, Tab);
+        Wait(500);
+        engine.ToggleClip();
+        var session = Stop(engine);
+        Assert.Contains("Space", session.Steps.SelectMany(s => s.Operations).Select(o => o.Keys));
+        var key = Assert.Single(session.Steps.Single(s => s.VideoFile != null).Keys!, k => k.IsChar);
+        Assert.NotEqual("●", key.Text);
+    }
+
     [ChromeTheory]
     [InlineData(60)] // 速い人の打鍵
     [InlineData(0)] // 自動入力など。Chrome のフォーカスの移動が追いつかない

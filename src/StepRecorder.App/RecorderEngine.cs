@@ -518,7 +518,8 @@ sealed class RecorderEngine
         var ime = ImeOpen(fg);
         var (kind, name) = KeyClassifier.Classify(vk, ctrl, alt, shift, win, ime);
         FocusedField? field, now = null;
-        if (kind == KeyKind.Typing && vk is 0x20 or 0x2E && typing.Current == null && focus?.GetAwaiter().GetResult()?.IsOperatedBy(vk) == true)
+        var operated = kind == KeyKind.Typing && vk is 0x20 or 0x2E && typing.Current == null && focus?.GetAwaiter().GetResult()?.IsOperatedBy(vk) == true;
+        if (operated)
             (kind, name) = (KeyKind.Shortcut, KeyClassifier.OperationName(vk, shift)); // ボタンを押す・一覧の項目を消す
         if (kind == KeyKind.Shortcut)
         {
@@ -551,6 +552,7 @@ sealed class RecorderEngine
             if (vk is 0x21 or 0x22 or 0x26 or 0x28) AddInput(typing.MoveRow()); // PageUp・PageDown・↑・↓
             field = focus?.GetAwaiter().GetResult();
         }
+        if (operated) { RecordKey(fg, vk, ctrl, alt, shift, win, pressed, packet, hide: false, doubtful: null, left: false); return; }
         var hide = FocusedField.Hides(field, now);
         // 押したあとに別の普通の部品が見えれば、文字はそのどちらかに入っている(表のセルが編集欄に変わったなど)。候補の項目は、離れる途中の一覧かもしれない
         var left = typing.MaybeLeft(field, pressed) && now is null or { IsOption: true } || now?.Id == field?.Id && typing.MaybeLeft(field, pressed);

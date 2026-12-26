@@ -106,6 +106,37 @@ public sealed class RecordBarTests : IDisposable
         Assert.InRange((r.Left + r.Right) - (work.Left + work.Right), -2, 2);
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool RegisterHotKey(nint hwnd, int id, uint mods, uint vk);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool UnregisterHotKey(nint hwnd, int id);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PostMessageW(nint hwnd, uint msg, nint w, nint l);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool EnumWindows(Native.EnumWindowsProc proc, nint l);
+
+    [DesktopFact]
+    public void ホットキーを登録できない知らせの間に停止キーを押しても_落ちない()
+    {
+        Assert.True(RegisterHotKey(0, 1, 7, 0x7C)); // Ctrl+Alt+Shift+F13 をふさぐ
+        try
+        {
+            var show = Task.Run(() => Show());
+            nint notice = 0;
+            Assert.True(Until(() =>
+            {
+                EnumWindows((h, _) =>
+                {
+                    if (Native.ProcessId(h) == Environment.ProcessId && Native.IsWindowVisible(h) && Native.ClassName(h) == "#32770") notice = h;
+                    return true;
+                }, 0);
+                return notice != 0;
+            }), "知らせが出ない");
+            PostMessageW(On(b => new WindowInteropHelper(b).Handle), 0x312 /*WM_HOTKEY*/, 3 /*停止*/, 0);
+            Wait(500);
+            PostMessageW(notice, 0x10 /*WM_CLOSE*/, 0, 0);
+            show.GetAwaiter().GetResult();
+            Assert.True(On(b => b.IsVisible));
+        }
+        finally { UnregisterHotKey(0, 1); }
+    }
+
     [DesktopFact]
     public void 少しすると画面の端の小さなタブになり_押すと元の所に出る()
     {

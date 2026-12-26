@@ -43,6 +43,7 @@ sealed class VideoView : Image
     TimeSpan openedAt; // 開いた時刻。コマはここから数える(書き出しと同じ)
     bool playing, muted;
     MediaPlayer? sound;
+    TimeSpan shown; // 最後に出した時刻
     bool soundSettled; // 再生を始めた・飛んだあと、音の再生位置がそこに追いついたか。追いつくまでは飛んだ所で待つ
 
     /// <summary>今、音の再生位置を時計にしているか。</summary>
@@ -80,7 +81,7 @@ sealed class VideoView : Image
         }
         set
         {
-            origin = value;
+            origin = shown = value;
             if (clock.IsRunning) clock.Restart();
             else clock.Reset();
             if (clock.IsRunning && sound != null)
@@ -169,6 +170,7 @@ sealed class VideoView : Image
         if (duration is not { } end) return;
         var at = Position;
         if (sound != null && !soundSettled && clock.Elapsed > SoundWait) LoseSound(sound);
+        shown = at;
         Request(at);
         if (at < end) return;
         Pause();
@@ -225,7 +227,7 @@ sealed class VideoView : Image
     internal void LoseSound(MediaPlayer? failed)
     {
         if (failed == null || failed != sound) return; // もう別の動画を開いている
-        var at = Position;
+        var at = clock.IsRunning ? shown : origin; // 失敗したあとの音の位置は当てにならない
         sound = null;
         failed.Dispose();
         origin = at;
@@ -239,6 +241,7 @@ sealed class VideoView : Image
         clock.Start();
         if (sound == null) return;
         soundSettled = false;
+        shown = origin;
         sound.PlaybackSession.PlaybackRate = speed;
         sound.PlaybackSession.Position = Position;
         sound.Play();

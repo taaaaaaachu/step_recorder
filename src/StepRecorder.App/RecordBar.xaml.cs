@@ -102,7 +102,10 @@ public partial class RecordBar : Window
             MessageBox.Show($"ホットキーを登録できませんでした(他のアプリが使用中か、キー名が不正です): {string.Join(", ", failed)}\nバーのボタンは使えます。",
                 "step_recorder", MessageBoxButton.OK, MessageBoxImage.Warning);
         engine.Start();
+        started = true;
     }
+
+    bool started; // 記録を始めたか。始める前の知らせを出している間もホットキーは届く
 
     /// <summary>
     /// 対象があるモニターの上端中央に置く(タブが画面の端にくっつくように)。見える前に物理ピクセルで置く。
@@ -121,6 +124,7 @@ public partial class RecordBar : Window
     {
         if (msg != WM_HOTKEY) return 0;
         handled = true;
+        if (!started) return 0;
         switch ((int)w)
         {
             case HkCapture: Capture_Click(this, new()); break;
