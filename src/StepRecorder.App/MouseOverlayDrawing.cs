@@ -15,6 +15,9 @@ static class MouseOverlayDrawing
 {
     // 左・右・中・戻る・進む。HTML のスクリプトも同じ色
     static readonly Color[] Colors = [Color.FromRgb(244, 67, 54), Color.FromRgb(33, 150, 243), Color.FromRgb(76, 175, 80), Color.FromRgb(156, 39, 176), Color.FromRgb(156, 39, 176)];
+    /// <summary>ボタンの色。ホイールには無い。</summary>
+    public static Color ColorOf(MouseAction button) => Colors[(int)button];
+
     static readonly Brush Back = Freeze(new SolidColorBrush(Color.FromArgb(0xD9, 0x20, 0x20, 0x20)));
     static readonly Brush Outline = Freeze(new SolidColorBrush(Color.FromRgb(0x30, 0x30, 0x30)));
 

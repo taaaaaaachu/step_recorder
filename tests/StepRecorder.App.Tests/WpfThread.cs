@@ -6,7 +6,7 @@ namespace StepRecorder.App.Tests;
 
 /// <summary>
 /// アプリの見た目を読み込んだ、テスト用の画面のスレッド。Application はプロセスに 1 つしか作れず、
-/// 作ったあとはほかのスレッドで部品を作れないことがあるので、WPF の部品を作るテストはここで動かす。
+/// 作ったあとはほかのスレッドで部品を作ると落ちることがあるので、WPF の部品はすべてここで作る。
 /// </summary>
 static class WpfThread
 {
@@ -29,6 +29,9 @@ static class WpfThread
         return dispatcher!;
     });
 
+    public static Dispatcher Dispatcher => ui.Value;
+
+    /// <summary>test を動かし、終わるまで待つ。中の例外はそのまま投げる。</summary>
     public static void Run(Action test)
     {
         ExceptionDispatchInfo? error = null;

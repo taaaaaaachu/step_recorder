@@ -205,18 +205,5 @@ public sealed class VideoViewTests : IDisposable
         return true;
     }
 
-    static void OnSta(Action body)
-    {
-        Exception? error = null;
-        var thread = new Thread(() =>
-        {
-            try { body(); }
-            catch (Exception e) { error = e; }
-            finally { Dispatcher.CurrentDispatcher.InvokeShutdown(); }
-        });
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
-        thread.Join();
-        if (error != null) System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
-    }
+    static void OnSta(Action body) => WpfThread.Run(body);
 }

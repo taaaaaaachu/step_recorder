@@ -135,6 +135,130 @@ public class EditorWindowTests
         });
     }
 
+    [DesktopFact]
+    public void シークバーの目印に吸い付き_端をつかんで区間を変えられる() => InDir(UsesSeekBars);
+
+    static void UsesSeekBars(string dir)
+    {
+        var session = Make(dir, 4);
+        Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, "video.mp4"), 640, 480, Enumerable.Range(0, 150).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 15.0))))).GetAwaiter().GetResult();
+        session.Videos.Add(new() { File = "video.mp4", Mouse = [new(TimeSpan.FromSeconds(3), 5, 5, StepRecorder.Core.MouseAction.Right)] });
+        foreach (var (i, at) in new[] { (0, 8.0), (1, 2.0), (2, 5.0) }) (session.Steps[i].VideoTime, session.Steps[i].TimelineVideo) = (TimeSpan.FromSeconds(at), "video.mp4");
+        With(dir, session, w =>
+        {
+            var (bar, clip, list) = (El<SeekBar>(w, "TimeSlider"), El<SeekBar>(w, "ClipSlider"), El<ListBox>(w, "Steps"));
+            void Drag(SeekBar b, double from, double to, double grab)
+            {
+                var y = SeekBar.BandTop + SeekBar.BandHeight / 2;
+                b.Press(new(b.X(from) + grab, y));
+                b.MoveTo(new(b.X(to) + grab, y));
+                b.Release();
+                b.HideBubble();
+                Pump();
+            }
+            Assert.Equal([2, 3, 1], bar.Markers.Select(m => m.Number)); // 時刻の順
+            list.SelectedIndex = 2;
+            Pump();
+            Assert.Equal((5.0, 3), (bar.Value, bar.SelectedMarker));
+            bar.Press(new(bar.X(2) + 3, 40));
+            bar.Release();
+            bar.HideBubble();
+            Pump();
+            Assert.Equal((2.0, 2), (bar.Value, list.SelectedIndex)); // シークだけで、選んでいるステップは変えない
+
+            // 全編の区間は、2 つそろうと端をつかめる
+            void Press(string text) => Buttons(w).First(b => b.Content as string == text).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            bar.Value = 2.5;
+            Press("区間の開始");
+            Assert.False(bar.IsSelectionRangeEnabled);
+            bar.Value = 7;
+            Press("区間の終了");
+            Assert.True(bar.IsSelectionRangeEnabled);
+            Drag(bar, 7, 6, 4);
+            Assert.Equal("0:02.5 〜 0:06.0", El<TextBlock>(w, "RangeLabel").Text);
+            Press("区間を動画ステップに追加");
+            Pump(500);
+            Assert.False(bar.IsSelectionRangeEnabled);
+
+            // 足した動画のステップの区間を縮める。元に戻せる
+            Assert.Equal((2.5, 6.0), (Math.Round(clip.Minimum, 3), Math.Round(clip.Maximum, 3)));
+            Assert.Equal([3.0], clip.Markers.Select(m => m.Time));
+            Drag(clip, 6, 5, 4);
+            Assert.Equal(5, session.Steps[list.SelectedIndex].VideoEnd!.Value.TotalSeconds, 1);
+            Assert.Equal(5, clip.SelectionEnd, 1);
+            typeof(EditorWindow).GetMethod("Undo", BindingFlags.NonPublic | BindingFlags.Instance)!.Invoke(w, null);
+            Pump();
+            Assert.Equal(6, clip.SelectionEnd, 1);
+        });
+    }
+
+    [DesktopFact]
+    public void 長い全編から短い全編のステップへ移っても_ステップの画像を出す() => InDir(dir =>
+    {
+        var session = Make(dir, 2);
+        foreach (var (file, seconds) in new[] { ("video.mp4", 6), ("video-2.mp4", 2) })
+        {
+            Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, file), 640, 480, Enumerable.Range(0, seconds * 10).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 10.0))), null, 10)).GetAwaiter().GetResult();
+            session.Videos.Add(new() { File = file });
+        }
+        (session.Steps[0].VideoTime, session.Steps[0].TimelineVideo) = (TimeSpan.FromSeconds(5), "video.mp4");
+        (session.Steps[1].VideoTime, session.Steps[1].TimelineVideo) = (TimeSpan.FromSeconds(1), "video-2.mp4");
+        With(dir, session, w =>
+        {
+            Assert.Equal(5, El<SeekBar>(w, "TimeSlider").Value);
+            El<ListBox>(w, "Steps").SelectedIndex = 1;
+            Pump();
+            Assert.Equal((1.0, 200.0, Visibility.Visible), (El<SeekBar>(w, "TimeSlider").Value, El<FrameworkElement>(w, "Stage").Width, El<Image>(w, "Picture").Visibility));
+        });
+    });
+
+    [DesktopFact]
+    public void 区間は1コマの長さまで縮められる() => InDir(dir =>
+    {
+        var session = Make(dir, 1);
+        Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, "clip.mp4"), 640, 480, Enumerable.Range(0, 30).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 10.0))), null, 10)).GetAwaiter().GetResult();
+        (session.Steps[0].VideoFile, session.Steps[0].VideoStart) = ("clip.mp4", TimeSpan.FromSeconds(0.7));
+        With(dir, session, w =>
+        {
+            var clip = El<SeekBar>(w, "ClipSlider");
+            var y = SeekBar.BandTop + SeekBar.BandHeight / 2;
+            clip.Press(new(clip.X(clip.SelectionEnd) + 4, y));
+            clip.MoveTo(new(0, y));
+            clip.Release();
+            clip.HideBubble();
+            Pump();
+            Assert.Equal(0.8, session.Steps[0].VideoEnd!.Value.TotalSeconds, 3);
+        });
+    });
+
+    [DesktopFact]
+    public void 選んだステップと同じ時刻のフレームは_そのステップの後に入る() => InDir(dir =>
+    {
+        var session = Make(dir, 1);
+        Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, "video.mp4"), 640, 480, Enumerable.Range(0, 60).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 15.0))))).GetAwaiter().GetResult();
+        session.Videos.Add(new() { File = "video.mp4" });
+        // 秒の小数にして戻すと、前にずれる時刻
+        var at = Enumerable.Range(0, 100000).Select(i => TimeSpan.FromTicks(20000001 + i)).First(t => TimeSpan.FromSeconds(t.TotalSeconds) < t);
+        (session.Steps[0].VideoTime, session.Steps[0].TimelineVideo) = (at, "video.mp4");
+        var first = session.Steps[0];
+        With(dir, session, w =>
+        {
+            Buttons(w).First(b => b.Content as string == "このフレームをステップに追加").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Pump();
+            Assert.Equal((2, 0, at), (session.Steps.Count, session.Steps.IndexOf(first), session.Steps[1].VideoTime));
+        });
+    });
+
+    static IEnumerable<Button> Buttons(DependencyObject parent)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is Button b) yield return b;
+            foreach (var found in Buttons(child)) yield return found;
+        }
+    }
+
     static void OpensWithBrokenImage(string dir, int length)
     {
         var session = Make(dir, 3);

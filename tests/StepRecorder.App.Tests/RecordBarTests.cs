@@ -16,7 +16,7 @@ public sealed class RecordBarTests : IDisposable
 {
     readonly string dir = Path.Combine(Path.GetTempPath(), "sr-bar-" + Guid.NewGuid());
     readonly Process sample;
-    Thread? thread;
+    readonly ManualResetEventSlim closed = new();
     RecordBar? bar;
     nint hwnd;
 
@@ -24,8 +24,11 @@ public sealed class RecordBarTests : IDisposable
 
     public void Dispose()
     {
-        bar?.Dispatcher.BeginInvoke(bar.Close); // 止め終えてから閉じる
-        thread?.Join(10000);
+        if (bar != null)
+        {
+            bar.Dispatcher.BeginInvoke(bar.Close); // 止め終えてから閉じる
+            closed.Wait(10000);
+        }
         try { sample.Kill(); } catch (InvalidOperationException) { }
         if (Directory.Exists(dir)) Directory.Delete(dir, true);
     }
@@ -41,7 +44,7 @@ public sealed class RecordBarTests : IDisposable
             HotkeyStop = "Ctrl+Alt+Shift+F15", HotkeyClip = "Ctrl+Alt+Shift+F16",
         };
         using var ready = new ManualResetEventSlim();
-        thread = new Thread(() =>
+        WpfThread.Dispatcher.BeginInvoke(() =>
         {
             bar = new RecordBar(new RecorderEngine(new AppTarget(sample), dir, settings), settings, dir);
             if (!realPointer) bar.IsPointerOver = () => false;
@@ -54,13 +57,10 @@ public sealed class RecordBarTests : IDisposable
             bar.Closed += (_, _) =>
             {
                 bar.Progress?.Finish();
-                Dispatcher.CurrentDispatcher.BeginInvokeShutdown(DispatcherPriority.Background);
+                closed.Set();
             };
             bar.Show();
-            Dispatcher.Run();
-        }) { IsBackground = true };
-        thread.SetApartmentState(ApartmentState.STA);
-        thread.Start();
+        });
         Assert.True(ready.Wait(10000), "バーが出ない");
         Wait(400);
     }
@@ -275,7 +275,7 @@ public sealed class RecordBarTests : IDisposable
         bar!.Dispatcher.Invoke(() => bar.CaptureButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)));
         Assert.True(Until(() => File.Exists(Path.Combine(dir, SessionStore.FileName))), "撮れない");
         _ = bar.Dispatcher.BeginInvoke(bar.Close); // 止めてから閉じる
-        Assert.True(thread!.Join(10000), "閉じない");
+        Assert.True(closed.Wait(10000), "閉じない");
         Assert.Contains("images/0001.png", File.ReadAllText(html));
     }
 
@@ -291,7 +291,7 @@ public sealed class RecordBarTests : IDisposable
             EnumWindows((h, _) => { visible |= Native.ProcessId(h) == Environment.ProcessId && Native.IsWindowVisible(h); return !visible; }, 0);
             Assert.True(visible || bar.Result != null, "見えるウィンドウが無い");
         }
-        Assert.True(thread!.Join(15000), "閉じない");
+        Assert.True(closed.Wait(15000), "閉じない");
         Assert.Single(SessionStore.Load(dir).Videos);
         Assert.Null(((ISessionGuard)bar!).HoldSession());
     }

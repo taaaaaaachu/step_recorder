@@ -101,6 +101,7 @@ static class Desktop
         var start = new ProcessStartInfo(exe, args) { UseShellExecute = false };
         start.Environment["USERPROFILE"] = profile ?? Profile;
         var p = Process.Start(start)!;
+        ChildProcesses.Add(p);
         if (exe == AppExe) watches.Add(p, new DialogWatch(p));
         // 記録を開くときは、編集画面より先に進み具合のウィンドウが出る。それが閉じるまで待つ
         for (var i = 0; i < 100 && (p.MainWindowHandle == 0 || p.MainWindowTitle == "記録を開いています"); i++) { Wait(100); p.Refresh(); }
