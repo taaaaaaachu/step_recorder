@@ -160,6 +160,14 @@ public class RecordingTests
             using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 Assert.ThrowsAny<IOException>(() => Settings.Update(path, s => s.Fps = 60));
             Assert.Equal(@"D:\記録", Settings.Load(path).OutputDir);
+            using (var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Settings.Load(path, out var unreadable);
+                Assert.True(unreadable);
+                _ = Task.Run(() => { Thread.Sleep(150); locked.Dispose(); });
+                Assert.Equal(@"D:\記録", Settings.Load(path, out unreadable).OutputDir); // すぐ外れるロックなら待つ
+                Assert.False(unreadable);
+            }
             File.WriteAllText(path, "{壊れた");
             Assert.Equal(60, Settings.Update(path, s => s.Fps = 60).Fps); // 壊れたものは作り直す
         }

@@ -19,6 +19,18 @@ public sealed class SettingsPersistTests : IDisposable
     }
 
     [DesktopFact]
+    public void 起動したときに設定を読めなければ_閉じるときに既定値で上書きしない()
+    {
+        var path = Path.Combine(profile, @"AppData\Roaming\step_recorder\settings.json");
+        MakeProfile(profile, new Settings { OutputDir = profile, AutoUpdate = false, Fps = 60 });
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) app = Open(AppExe, profile: profile);
+        Assert.NotEqual(profile, ValueOf(app.MainWindowHandle, "OutputDir"));
+        app.CloseMainWindow();
+        Assert.True(app.WaitForExit(5000), "閉じない");
+        Assert.Equal((profile, 60), (Settings.Load(path).OutputDir, Settings.Load(path).Fps));
+    }
+
+    [DesktopFact]
     public void 設定を書けなくても_知らせて続ける()
     {
         var path = Path.Combine(profile, @"AppData\Roaming\step_recorder\settings.json");

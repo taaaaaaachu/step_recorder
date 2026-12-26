@@ -518,7 +518,8 @@ sealed class RecorderEngine
         var ime = ImeOpen(fg);
         var (kind, name) = KeyClassifier.Classify(vk, ctrl, alt, shift, win, ime);
         FocusedField? field, now = null;
-        var operated = kind == KeyKind.Typing && vk is 0x20 or 0x2E && typing.Current == null && focus?.GetAwaiter().GetResult()?.IsOperatedBy(vk) == true;
+        var operated = kind == KeyKind.Typing && vk is 0x20 or 0x2E && typing.Current == null && focus?.GetAwaiter().GetResult() is { } part
+            && part.IsOperatedBy(vk) && (!typing.IsLeaving(part, pressed) || FocusedInTarget(moved)?.Id == part.Id); // 離れたばかりのボタンなら、次の欄に打ったのかもしれない
         if (operated)
             (kind, name) = (KeyKind.Shortcut, KeyClassifier.OperationName(vk, shift)); // ボタンを押す・一覧の項目を消す
         if (kind == KeyKind.Shortcut)

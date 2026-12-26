@@ -15,7 +15,7 @@ namespace StepRecorder.App;
 /// 記録中に最前面へ出す小さなバー。クリックしても前面を奪わない(対象アプリのフォーカスを保つ)。
 /// 使っていない間は小さなタブ(上端から離していれば印だけの丸)に引っ込み、マウスを乗せると出る。ピンで留めると引っ込まない。
 /// </summary>
-public partial class RecordBar : Window
+public partial class RecordBar : Window, ISessionGuard
 {
     const int HkCapture = 1, HkPause = 2, HkStop = 3, HkClip = 4;
 
@@ -449,6 +449,14 @@ public partial class RecordBar : Window
         await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ContextIdle); // 編集画面を作る間は描けないので、先に文言を描かせる
         Result = result;
         Close();
+    }
+
+    /// <summary>記録を止めて保存し始める。終わるまで待ってもらう。</summary>
+    string? ISessionGuard.HoldSession()
+    {
+        if (Result != null) return null;
+        Dispatcher.BeginInvoke(() => Stop_Click(this, new()));
+        return "記録を保存しています";
     }
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)

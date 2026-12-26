@@ -9,6 +9,13 @@ using Velopack.Locators;
 
 namespace StepRecorder.App;
 
+/// <summary>Windows の終了で失うものを持つことがあるウィンドウ。</summary>
+interface ISessionGuard
+{
+    /// <summary>待ってもらう理由。無ければ null。</summary>
+    string? HoldSession();
+}
+
 public partial class App : Application
 {
     [STAThread]
@@ -32,6 +39,21 @@ public partial class App : Application
         else
             main.Show();
         app.Run();
+    }
+
+    /// <summary>サインアウトやシャットダウン。失うものがあるウィンドウがあれば、理由を出して待ってもらう(取り消さないと、閉じる確認の答えを待たずに終わる)。</summary>
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        foreach (var window in Windows.OfType<Window>().ToList())
+        {
+            if (window is not ISessionGuard guard) continue;
+            var hwnd = new WindowInteropHelper(window).Handle;
+            Native.ShutdownBlockReasonDestroy(hwnd);
+            if (guard.HoldSession() is not { } reason) continue;
+            Native.ShutdownBlockReasonCreate(hwnd, reason);
+            e.Cancel = true;
+        }
+        base.OnSessionEnding(e);
     }
 
     /// <summary>

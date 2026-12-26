@@ -201,6 +201,8 @@ static class Native
     [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public KEYBDINPUT ki; public long pad; }
     [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public nint dwExtraInfo; }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern bool ShutdownBlockReasonCreate(nint hwnd, string reason);
+    [DllImport("user32.dll")] public static extern bool ShutdownBlockReasonDestroy(nint hwnd);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(nint hwnd);
     [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] inputs, int size);
 }

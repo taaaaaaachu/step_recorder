@@ -279,6 +279,17 @@ public sealed class RecordBarTests : IDisposable
     }
 
     [DesktopFact]
+    public void Windowsの終了では_録画を書き終えるまで待ってもらう()
+    {
+        Show(RecordMode.Video);
+        Wait(1000);
+        Assert.NotNull(On(b => ((ISessionGuard)b).HoldSession()));
+        Assert.True(thread!.Join(15000), "閉じない");
+        Assert.Single(SessionStore.Load(dir).Videos);
+        Assert.Null(((ISessionGuard)bar!).HoldSession());
+    }
+
+    [DesktopFact]
     public void 録画が途中で止まったら_バーを出したままにして知らせる()
     {
         Directory.CreateDirectory(Path.Combine(dir, "video.mp4")); // 同名のフォルダがあるので書けない

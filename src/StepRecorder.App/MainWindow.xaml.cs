@@ -17,7 +17,8 @@ public partial class MainWindow : Window
 
     MonitorBadge? badge;
     bool refreshing;
-    Settings settings = Settings.Load(Settings.DefaultPath);
+    Settings settings = Settings.Load(Settings.DefaultPath, out unreadable);
+    static bool unreadable; // 起動したときに設定を読めず、画面には既定値が出ている
 
     public MainWindow()
     {
@@ -95,6 +96,14 @@ public partial class MainWindow : Window
     /// <summary>設定を変えて保存する。書けなくても、この起動の間は変えた設定で動かす(知らせるのは最初だけ。quiet なら知らせない)。</summary>
     void Save(Action<Settings> change, bool quiet = false)
     {
+        if (unreadable) // 書くと、前の設定が既定値で上書きされる
+        {
+            change(settings);
+            if (quiet || saveWarned) return;
+            saveWarned = true;
+            Fail("起動したときに設定ファイルを読めませんでした。今回は画面の設定で続け、保存はしません。");
+            return;
+        }
         try { settings = Settings.Update(Settings.DefaultPath, change); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -161,8 +170,11 @@ public partial class MainWindow : Window
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // 覚えられなくても閉じるのは止めない
     }
 
+    bool closed;
+
     protected override void OnClosed(EventArgs e)
     {
+        closed = true;
         CloseBadge();
         // 記録を始めなくても残す。閉じるときは知らせを出さず、使えないショートカットキーと空の出力先は前のままにする
         WriteSettings(hotkeys: HotkeyError() == null, quiet: true);
@@ -354,6 +366,7 @@ public partial class MainWindow : Window
         var editor = new EditorWindow(session, dir, settings.GroupMode, unsaved);
         editor.Closed += (_, _) =>
         {
+            if (closed) return; // Windows の終了などで、アプリごと終わる
             if (editor.ContinueRequested) BeginAppend(session.TargetName, dir);
             Show();
         };

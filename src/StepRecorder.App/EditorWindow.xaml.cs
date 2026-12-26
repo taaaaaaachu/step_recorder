@@ -13,7 +13,7 @@ using Geometry = StepRecorder.Core.Geometry;
 
 namespace StepRecorder.App;
 
-public partial class EditorWindow : Window
+public partial class EditorWindow : Window, ISessionGuard
 {
     /// <summary>一覧の1行。</summary>
     sealed record StepView(Step Step, BitmapSource? Thumb, string Header, string Summary, Screen Screen);
@@ -1127,8 +1127,15 @@ public partial class EditorWindow : Window
             MessageBox.Show(this, "そのフォルダには記録が入っています。上書きして元の画像を失わないよう、別のフォルダを選んでください。", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
+        bool again;
+        try { again = Export.IsDistribution(outDir); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"書き出せませんでした: {ex.Message}", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
         if (File.Exists(System.IO.Path.Combine(outDir, Export.HtmlFile)) && MessageBox.Show(this, $"そのフォルダには {Export.HtmlFile} があります。上書きしますか?"
-                + (Export.IsDistribution(outDir) ? "\n前に書き出した画像・動画のうち、今回使わないものは消します。" : ""),
+                + (again ? "\n前に書き出した画像・動画のうち、今回使わないものは消します。" : ""),
                 "step_recorder", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         ExportForDistribution(System.IO.Path.Combine(outDir, Export.HtmlFile),
             (snapshot, mode, format, makeClip) => Export.ExportForDistribution(snapshot, dir, outDir, mode, format, makeClip));
@@ -1345,6 +1352,8 @@ public partial class EditorWindow : Window
         try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
         catch (Exception ex) { MessageBox.Show(this, $"開けませんでした: {ex.Message}\n{path}", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Error); }
     }
+
+    string? ISessionGuard.HoldSession() => dirty ? "保存していない編集があります" : null;
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {

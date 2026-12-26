@@ -33,11 +33,23 @@ public sealed class Settings
     public static string DefaultPath { get; set; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "step_recorder", "settings.json");
 
-    /// <summary>無い・壊れている場合は既定値。</summary>
-    public static Settings Load(string path)
+    /// <summary>無い・壊れている・読めない場合は既定値。</summary>
+    public static Settings Load(string path) => Load(path, out _);
+
+    /// <summary>無い・壊れている場合は既定値。ロックなどで読めなければ少し待って読み直し、それでも読めなければ unreadable を true にして既定値。</summary>
+    public static Settings Load(string path, out bool unreadable)
     {
-        try { return Read(path); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return new(); }
+        unreadable = false;
+        for (var i = 0; ; i++)
+        {
+            try { return Read(path); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (i < 5) { Thread.Sleep(100); continue; }
+                unreadable = true;
+                return new();
+            }
+        }
     }
 
     /// <summary>無い・壊れている場合は既定値。ロックなどで今読めないだけなら例外。</summary>

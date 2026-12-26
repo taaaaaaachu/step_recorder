@@ -418,9 +418,15 @@ public static class Export
         if (again) DeleteUnused(copy, outDir);
     }
 
-    /// <summary>dir が前に配布用に書き出したフォルダか。</summary>
-    public static bool IsDistribution(string dir) =>
-        !IsRecording(dir) && Path.Combine(dir, HtmlFile) is var html && File.Exists(html) && File.ReadAllText(html).Contains(EvidenceTable);
+    /// <summary>dir が前に配布用に書き出したフォルダか。index.html を読めなければ例外。</summary>
+    public static bool IsDistribution(string dir)
+    {
+        var html = Path.Combine(dir, HtmlFile);
+        if (IsRecording(dir) || !File.Exists(html)) return false;
+        using var reader = new StreamReader(html);
+        var head = new char[64 * 1024]; // 表は冒頭にある。画像を埋め込んだ大きな HTML のこともあるので、全部は読まない
+        return new string(head, 0, reader.ReadBlock(head)).Contains(EvidenceTable);
+    }
 
     /// <summary>前の書き出しのうち、今回使わなかった画像・動画を消す(消したステップのものを渡してしまわないように)。書き出しで付ける名前のものに限る。</summary>
     static void DeleteUnused(Session copy, string outDir)

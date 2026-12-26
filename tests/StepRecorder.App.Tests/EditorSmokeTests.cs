@@ -287,6 +287,39 @@ public sealed class EditorSmokeTests : IDisposable
         Assert.True(Exists(2) && Exists(3));
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool EnumWindows(Native.EnumWindowsProc proc, nint l);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern nint SendMessageTimeoutW(nint hwnd, uint msg, nint w, nint l, uint flags, uint timeout, out nint result);
+
+    /// <summary>Windows の終了の問い合わせを、アプリのすべてのウィンドウに送る。1 つでも断れば false。</summary>
+    bool AskToEndSession()
+    {
+        var windows = new List<nint>();
+        EnumWindows((h, _) => { if (Native.ProcessId(h) == app!.Id) windows.Add(h); return true; }, 0);
+        return windows.Select(h => SendMessageTimeoutW(h, 0x11 /*WM_QUERYENDSESSION*/, 0, 0, 2, 3000, out var ok) == 0 || ok != 0).ToList().All(x => x);
+    }
+
+    [DesktopFact]
+    public void 保存していない編集があれば_Windowsの終了を待ってもらう()
+    {
+        var rec = new Recording(new Session { TargetName = "Demo", CreatedAt = DateTimeOffset.Now });
+        WindowCapture.SavePng(Solid(200, 100, Colors.SteelBlue), Path.Combine(dir, rec.NextImageFile));
+        rec.AddStep(CaptureTrigger.Manual, new("画面", "W", "Demo"), rec.NextImageFile, 200, 100, DateTimeOffset.Now);
+        SessionStore.Save(rec.Session, dir);
+        app = Open(AppExe, $"\"{dir}\"");
+        var editor = app.MainWindowHandle;
+        ((ValuePattern)Find(editor, "Description").GetCurrentPattern(ValuePattern.Pattern)).SetValue("直した");
+        Wait(300);
+        Assert.False(AskToEndSession());
+        Wait(1000);
+        Assert.False(app.HasExited);
+        ((InvokePattern)Find(editor, new PropertyCondition(AutomationElement.NameProperty, "保存")).GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        Wait(500);
+        Assert.Equal("直した", SessionStore.Load(dir).Steps[0].Description);
+        AskToEndSession(); // 終わる途中のウィンドウの返事は当てにならないので、終わったかで見る
+        Assert.True(app.WaitForExit(5000), "保存したのに終わらない");
+        Assert.Equal(0, app.ExitCode); // 落ちたのではない
+    }
+
     /// <summary>メッセージボックスのボタン(「はい(Y)」など)を押す。</summary>
     void Answer(string button)
     {
