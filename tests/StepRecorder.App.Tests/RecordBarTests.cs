@@ -106,6 +106,38 @@ public sealed class RecordBarTests : IDisposable
         Assert.InRange((r.Left + r.Right) - (work.Left + work.Right), -2, 2);
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool RegisterHotKey(nint hwnd, int id, uint mods, uint vk);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool UnregisterHotKey(nint hwnd, int id);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PostMessageW(nint hwnd, uint msg, nint w, nint l);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool EnumWindows(Native.EnumWindowsProc proc, nint l);
+
+    [DesktopFact]
+    public void ホットキーを登録できない知らせの間に停止キーを押しても_落ちない()
+    {
+        Assert.True(RegisterHotKey(0, 1, 7, 0x7C)); // Ctrl+Alt+Shift+F13 をふさぐ
+        try
+        {
+            var show = Task.Run(() => Show());
+            nint notice = 0;
+            Assert.True(Until(() =>
+            {
+                EnumWindows((h, _) =>
+                {
+                    if (Native.ProcessId(h) == Environment.ProcessId && Native.IsWindowVisible(h) && Native.ClassName(h) == "#32770") notice = h;
+                    return true;
+                }, 0);
+                return notice != 0;
+            }), "知らせが出ない");
+            PostMessageW(On(b => new WindowInteropHelper(b).Handle), 0x312 /*WM_HOTKEY*/, 3 /*停止*/, 0);
+            Wait(500);
+            Assert.Null(On(b => ((ISessionGuard)b).HoldSession())); // Windows の終了でも、止めるものはまだ無い
+            PostMessageW(notice, 0x10 /*WM_CLOSE*/, 0, 0);
+            show.GetAwaiter().GetResult();
+            Assert.True(On(b => b.IsVisible));
+        }
+        finally { UnregisterHotKey(0, 1); }
+    }
+
     [DesktopFact]
     public void 少しすると画面の端の小さなタブになり_押すと元の所に出る()
     {
@@ -245,6 +277,23 @@ public sealed class RecordBarTests : IDisposable
         _ = bar.Dispatcher.BeginInvoke(bar.Close); // 止めてから閉じる
         Assert.True(thread!.Join(10000), "閉じない");
         Assert.Contains("images/0001.png", File.ReadAllText(html));
+    }
+
+    [DesktopFact]
+    public void Windowsの終了では_録画を書き終えるまで待ってもらう()
+    {
+        Show(RecordMode.Video);
+        Wait(1000);
+        Assert.NotNull(On(b => ((ISessionGuard)b).HoldSession()));
+        while (bar!.Result == null) // 見えるウィンドウが無いと、待ってもらえない
+        {
+            var visible = false;
+            EnumWindows((h, _) => { visible |= Native.ProcessId(h) == Environment.ProcessId && Native.IsWindowVisible(h); return !visible; }, 0);
+            Assert.True(visible || bar.Result != null, "見えるウィンドウが無い");
+        }
+        Assert.True(thread!.Join(15000), "閉じない");
+        Assert.Single(SessionStore.Load(dir).Videos);
+        Assert.Null(((ISessionGuard)bar!).HoldSession());
     }
 
     [DesktopFact]

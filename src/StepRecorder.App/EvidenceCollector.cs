@@ -27,6 +27,9 @@ static class EvidenceCollector
         return e;
     }
 
+    /// <summary>製品バージョン。無ければファイルバージョン(項目が無いと空文字のことがある)。</summary>
+    internal static string VersionOf(FileVersionInfo v) => string.IsNullOrWhiteSpace(v.ProductVersion) ? v.FileVersion ?? "" : v.ProductVersion;
+
     public static EvidenceInfo Collect(Process target)
     {
         var e = Common();
@@ -36,7 +39,7 @@ static class EvidenceCollector
             var v = FileVersionInfo.GetVersionInfo(path);
             e.AppFile = Path.GetFileName(path);
             // .NET の SDK でビルドしたアプリは "1.0.0+<40桁のコミット>" になる。ビルドの特定に役立つので残し、先頭7桁に縮める
-            e.AppVersion = Regex.Replace(v.ProductVersion ?? v.FileVersion ?? "", @"\+([0-9a-f]{7})[0-9a-f]{33}$", "+$1");
+            e.AppVersion = Regex.Replace(VersionOf(v), @"\+([0-9a-f]{7})[0-9a-f]{33}$", "+$1");
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { } // 管理者権限で動くアプリなどは読めない
 

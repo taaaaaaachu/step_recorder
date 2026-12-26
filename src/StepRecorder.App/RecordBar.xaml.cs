@@ -15,7 +15,7 @@ namespace StepRecorder.App;
 /// 記録中に最前面へ出す小さなバー。クリックしても前面を奪わない(対象アプリのフォーカスを保つ)。
 /// 使っていない間は小さなタブ(上端から離していれば印だけの丸)に引っ込み、マウスを乗せると出る。ピンで留めると引っ込まない。
 /// </summary>
-public partial class RecordBar : Window
+public partial class RecordBar : Window, ISessionGuard
 {
     const int HkCapture = 1, HkPause = 2, HkStop = 3, HkClip = 4;
 
@@ -61,7 +61,7 @@ public partial class RecordBar : Window
         (settings.DefaultMode == RecordMode.Manual ? ModeManual : ModeClick).IsChecked = true;
         engine.StepCountChanged += n => Dispatcher.BeginInvoke(() => Count.Text = $"{n} 枚");
         engine.ClipChanged += recording => Dispatcher.BeginInvoke(() => OnClipChanged(recording));
-        engine.VideoFailed += message => Dispatcher.BeginInvoke(() => OnVideoFailed(message));
+        engine.Failed += message => Dispatcher.BeginInvoke(() => OnFailed(message));
         clipTimer.Tick += (_, _) => ShowClipTime();
         if (settings.DefaultMode == RecordMode.Video)
         {
@@ -101,8 +101,12 @@ public partial class RecordBar : Window
         if (failed.Count > 0)
             MessageBox.Show($"ホットキーを登録できませんでした(他のアプリが使用中か、キー名が不正です): {string.Join(", ", failed)}\nバーのボタンは使えます。",
                 "step_recorder", MessageBoxButton.OK, MessageBoxImage.Warning);
+        if (new WindowInteropHelper(this).Handle == 0) return; // 知らせを出している間に、Windows の終了で閉じられた
         engine.Start();
+        started = true;
     }
+
+    bool started; // 記録を始めたか。始める前の知らせを出している間もホットキーは届く
 
     /// <summary>
     /// 対象があるモニターの上端中央に置く(タブが画面の端にくっつくように)。見える前に物理ピクセルで置く。
@@ -121,6 +125,7 @@ public partial class RecordBar : Window
     {
         if (msg != WM_HOTKEY) return 0;
         handled = true;
+        if (!started) return 0;
         switch ((int)w)
         {
             case HkCapture: Capture_Click(this, new()); break;
@@ -371,8 +376,8 @@ public partial class RecordBar : Window
         ShowTabState();
     }
 
-    /// <summary>録画を始められない・途中で止まったことを、バーを出したままにして知らせる。前面を奪わず、録っている画面の邪魔もしない。</summary>
-    void OnVideoFailed(string message)
+    /// <summary>録画を続けられないことや、撮ったものを保存できなかったことを、バーを出したままにして知らせる。前面を奪わず、録っている画面の邪魔もしない。</summary>
+    void OnFailed(string message)
     {
         if (stopped) return;
         ShowLabel($"⚠ {message}");
@@ -401,6 +406,9 @@ public partial class RecordBar : Window
         ShowTabState();
     }
 
+    /// <summary>保存できずに失ったステップの数。閉じたあとに見る。</summary>
+    internal int LostSteps => engine.LostSteps;
+
     async void Stop_Click(object sender, RoutedEventArgs e)
     {
         if (stopped) return;
@@ -411,16 +419,19 @@ public partial class RecordBar : Window
         hideTimer.Stop();
         engine.Paused = true; // 進み具合のウィンドウを出す前に録るのをやめる(最後に写り込ませない)
         // 溜まった撮影や動画の書き終えに時間がかかることがあるので、裏で止めて進み具合を出す
-        Hide();
         Progress = new ProgressWindow("記録を終えています", "記録を止めています...", null);
+        Progress.SourceInitialized += (s, _) => Native.ShutdownBlockReasonCreate(new WindowInteropHelper((Window)s!).Handle, "記録を保存しています");
         if (engine.CapturesScreen) Progress.SourceInitialized += (s, _) => ExcludeFromCapture(new WindowInteropHelper((Window)s!).Handle);
         Progress.Show();
+        Hide(); // 見えるウィンドウが無い間は Windows の終了を待ってもらえないので、出してから隠す
         var result = await Task.Run(() =>
         {
             var session = engine.Stop(text => Progress.Report(text));
             Progress.Report("記録を保存しています");
             return session;
         });
+        if (engine.LostSteps > 0)
+            MessageBox.Show(Progress, $"保存できなかったステップが {engine.LostSteps} 件あります。保存先の空きや接続を確かめてください。", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Warning);
         while (result.HasContent) // 編集前の状態も残しておく
         {
             try
@@ -442,10 +453,18 @@ public partial class RecordBar : Window
         Close();
     }
 
+    /// <summary>記録を止めて保存し始める。終わるまで待ってもらう。</summary>
+    string? ISessionGuard.HoldSession()
+    {
+        if (!started || Result != null) return null;
+        Dispatcher.BeginInvoke(() => Stop_Click(this, new()));
+        return "記録を保存しています";
+    }
+
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
         // Alt+F4 などで閉じられても記録は止めて残す。止め終えてから閉じる
-        if (Result == null)
+        if (started && Result == null)
         {
             e.Cancel = true;
             Stop_Click(this, new());

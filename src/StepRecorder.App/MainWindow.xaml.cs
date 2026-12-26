@@ -17,7 +17,8 @@ public partial class MainWindow : Window
 
     MonitorBadge? badge;
     bool refreshing;
-    Settings settings = Settings.Load(Settings.DefaultPath);
+    Settings settings = Settings.Load(Settings.DefaultPath, out unreadable);
+    static bool unreadable; // 起動したときに設定を読めず、画面には既定値が出ている
 
     public MainWindow()
     {
@@ -33,8 +34,11 @@ public partial class MainWindow : Window
         };
     }
 
-    void Version_Click(object sender, MouseButtonEventArgs e) =>
-        Process.Start(new ProcessStartInfo(Updater.Repo) { UseShellExecute = true });
+    void Version_Click(object sender, MouseButtonEventArgs e)
+    {
+        try { Process.Start(new ProcessStartInfo(Updater.Repo) { UseShellExecute = true }); }
+        catch (Exception ex) { Fail($"開けませんでした: {ex.Message}\n{Updater.Repo}"); }
+    }
 
     void ShowSettings()
     {
@@ -70,7 +74,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>画面の入力を設定に保存する。hotkeys が false ならショートカットキーは前のまま。出力先が空なら前のまま。</summary>
-    void WriteSettings(bool hotkeys) => settings = Settings.Update(Settings.DefaultPath, s =>
+    void WriteSettings(bool hotkeys, bool quiet = false) => Save(s =>
     {
         s.DefaultMode = ModeManual.IsChecked == true ? RecordMode.Manual
             : ModeRecord.IsChecked == true ? RecordMode.Video : RecordMode.Click;
@@ -85,7 +89,30 @@ public partial class MainWindow : Window
         s.GroupMode = (GroupMode)Group.SelectedIndex;
         s.CaptureCursor = CaptureCursor.IsChecked == true;
         s.Fps = FrameRate.Choices[Math.Max(0, Fps.SelectedIndex)];
-    });
+    }, quiet);
+
+    bool saveWarned;
+
+    /// <summary>設定を変えて保存する。書けなくても、この起動の間は変えた設定で動かす(知らせるのは最初だけ。quiet なら知らせない)。</summary>
+    void Save(Action<Settings> change, bool quiet = false)
+    {
+        if (unreadable) // 書くと、前の設定が既定値で上書きされる
+        {
+            change(settings);
+            if (quiet || saveWarned) return;
+            saveWarned = true;
+            Fail("起動したときに設定ファイルを読めませんでした。今回は画面の設定で続け、保存はしません。");
+            return;
+        }
+        try { settings = Settings.Update(Settings.DefaultPath, change); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            change(settings);
+            if (quiet || saveWarned) return;
+            saveWarned = true;
+            Fail($"設定を保存できませんでした。今回だけこの設定で続けます。\n{e.Message}");
+        }
+    }
 
     bool Fail(string message)
     {
@@ -137,24 +164,29 @@ public partial class MainWindow : Window
     /// <summary>位置を覚える。記録フォルダを渡して起動し、開始画面を一度も出していなければ覚えない。</summary>
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
+        // 隠れている間も、taskkill などで外から閉じられる。閉じるとアプリごと終わるので、記録中や未保存の編集があれば閉じない(記録は止めて編集画面で開く)
+        if (!IsVisible && Application.Current.Windows.OfType<ISessionGuard>().Any(w => w.HoldSession() != null)) e.Cancel = true;
         base.OnClosing(e);
         if (e.Cancel || !IsLoaded || SavedPlacement.Capture(this) is not { } bounds) return;
         try { Settings.Update(Settings.DefaultPath, s => s.MainBounds = bounds); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // 覚えられなくても閉じるのは止めない
     }
 
+    bool closed;
+
     protected override void OnClosed(EventArgs e)
     {
+        closed = true;
         CloseBadge();
         // 記録を始めなくても残す。閉じるときは知らせを出さず、使えないショートカットキーと空の出力先は前のままにする
-        WriteSettings(hotkeys: HotkeyError() == null);
+        WriteSettings(hotkeys: HotkeyError() == null, quiet: true);
         base.OnClosed(e);
     }
 
     /// <summary>記録開始を待たず、切り替えたらすぐ保存する(次回の起動から効く)。</summary>
     void AutoUpdate_Click(object sender, RoutedEventArgs e)
     {
-        settings = Settings.Update(Settings.DefaultPath, s => s.AutoUpdate = AutoUpdate.IsChecked == true);
+        Save(s => s.AutoUpdate = AutoUpdate.IsChecked == true);
     }
 
     async void CheckUpdate_Click(object sender, RoutedEventArgs e)
@@ -248,12 +280,12 @@ public partial class MainWindow : Window
             var failed = File.Exists(log) && !loggedBefore;
             var kept = bar.Result is { HasContent: true };
             // 続けて記録では、新しく何も撮れなくても前の記録があるので、フォルダは消さずに編集画面に戻る
-            if (kept || existing != null) OpenEditor(bar.Result ?? SessionStore.Load(dir), dir, bar.Unsaved);
-            else
-            {
-                if (!failed) try { Directory.Delete(dir, true); } catch (IOException) { } // 失敗したときは理由(error.log)を残す
-                Show();
-            }
+            var open = kept || existing != null;
+            // 失敗したときは、理由(error.log)と書けたところまでを残す
+            if (!open && !failed && bar.LostSteps == 0) try { Directory.Delete(dir, true); } catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            if (closed) return; // Windows の終了などで、アプリごと終わる
+            if (open) OpenEditor(bar.Result ?? SessionStore.Load(dir), dir, bar.Unsaved);
+            else Show();
             bar.Progress?.Finish();
             if (recordVideo && (bar.Result?.Videos.Count ?? 0) <= videosBefore) Fail($"録画できませんでした。理由はこのファイルに書いてあります:\n{log}");
             else if (!kept && failed) Fail($"記録できませんでした。理由はこのファイルに書いてあります:\n{log}");
@@ -336,6 +368,7 @@ public partial class MainWindow : Window
         var editor = new EditorWindow(session, dir, settings.GroupMode, unsaved);
         editor.Closed += (_, _) =>
         {
+            if (closed) return; // Windows の終了などで、アプリごと終わる
             if (editor.ContinueRequested) BeginAppend(session.TargetName, dir);
             Show();
         };

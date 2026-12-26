@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Windows.Automation;
 using StepRecorder.Core;
 using static StepRecorder.App.Tests.Desktop;
@@ -14,8 +15,94 @@ public sealed class SettingsPersistTests : IDisposable
 
     public void Dispose()
     {
-        Close(app, "開く:"); // 最後に出す、記録を開く画面(出る前に終わることもある)
+        Close(app, "開く:", "設定を保存できませんでした", "ホットキーを登録できませんでした"); // 最後に出す、記録を開く画面(出る前に終わることもある)
         if (Directory.Exists(profile)) Directory.Delete(profile, true);
+    }
+
+    [DesktopFact]
+    public void 起動したときに設定を読めなければ_閉じるときに既定値で上書きしない()
+    {
+        var path = Path.Combine(profile, @"AppData\Roaming\step_recorder\settings.json");
+        MakeProfile(profile, new Settings { OutputDir = profile, AutoUpdate = false, Fps = 60 });
+        using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) app = Open(AppExe, profile: profile);
+        Assert.NotEqual(profile, ValueOf(app.MainWindowHandle, "OutputDir"));
+        app.CloseMainWindow();
+        Assert.True(app.WaitForExit(5000), "閉じない");
+        Assert.Equal((profile, 60), (Settings.Load(path).OutputDir, Settings.Load(path).Fps));
+    }
+
+    [DllImport("user32.dll")] static extern bool RegisterHotKey(nint hwnd, int id, uint mods, uint vk);
+    [DllImport("user32.dll")] static extern bool IsWindow(nint hwnd);
+    [DllImport("user32.dll")] static extern bool UnregisterHotKey(nint hwnd, int id);
+
+    [DesktopFact]
+    public void 記録を始める前の知らせの間にWindowsが終了しても_落ちない()
+    {
+        var output = Path.Combine(profile, "records");
+        MakeProfile(profile, new Settings
+        {
+            OutputDir = output, AutoUpdate = false, DefaultMode = RecordMode.Manual,
+            HotkeyCapture = "Ctrl+Alt+Shift+F20", HotkeyPause = "Ctrl+Alt+Shift+F21", HotkeyStop = "Ctrl+Alt+Shift+F22", HotkeyClip = "Ctrl+Alt+Shift+F23",
+        });
+        Assert.True(RegisterHotKey(0, 1, 7, 0x83)); // Ctrl+Alt+Shift+F20 をふさぐ
+        var sample = Open(SampleExe);
+        try
+        {
+            app = Open(AppExe, profile: profile);
+            var main = app.MainWindowHandle;
+            Choose(Find(main, "Targets"), name => name.StartsWith("SampleTarget"));
+            var start = (InvokePattern)Find(main, new PropertyCondition(AutomationElement.NameProperty, "記録開始")).GetCurrentPattern(InvokePattern.Pattern);
+            _ = Task.Run(start.Invoke);
+            AutomationElement? notice = null;
+            Assert.True(Until(() => (notice = AutomationElement.RootElement.FindFirst(TreeScope.Children, new AndCondition(
+                new PropertyCondition(AutomationElement.ProcessIdProperty, app.Id), new PropertyCondition(AutomationElement.ClassNameProperty, "#32770")))) != null), "知らせが出ない");
+            Wait(500); // 見張り(DialogWatch)が文言を読み終えるまで
+            AskToEndSession(app);
+            Assert.True(Until(() => !IsWindow(main)), "ウィンドウを閉じ始めない");
+            Wait(300);
+            try { ((WindowPattern)notice!.GetCurrentPattern(WindowPattern.Pattern)).Close(); } // 閉じるまで、アプリの終わりの処理が進まない
+            catch (ElementNotAvailableException) { }
+            Assert.True(app.WaitForExit(8000), "終わらない");
+            Assert.Equal(0, app.ExitCode); // 落ちたのではない
+            Assert.Empty(Directory.GetDirectories(output));
+        }
+        finally
+        {
+            UnregisterHotKey(0, 1);
+            Close(sample);
+        }
+    }
+
+    [DesktopFact]
+    public void 設定を書けなくても_知らせて続ける()
+    {
+        var path = Path.Combine(profile, @"AppData\Roaming\step_recorder\settings.json");
+        MakeProfile(profile, new Settings { OutputDir = profile, AutoUpdate = false, Fps = 30 });
+        File.SetAttributes(path, FileAttributes.ReadOnly);
+        try
+        {
+            app = Open(AppExe, profile: profile);
+            var main = app.MainWindowHandle;
+            Assert.Equal(profile, ValueOf(main, "OutputDir"));
+            var open = (InvokePattern)Find(main, new PropertyCondition(AutomationElement.NameProperty, "記録を開く...")).GetCurrentPattern(InvokePattern.Pattern);
+            _ = Task.Run(open.Invoke); // 知らせが出ている間は返らないことがある
+            AutomationElement? Dialog(bool notice) => Shown() is { } d && notice == (d.FindFirst(TreeScope.Children, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text)) is { } t
+                && t.Current.Name.Contains("設定を保存できませんでした")) ? d : null;
+            AutomationElement? Shown() => AutomationElement.RootElement.FindFirst(TreeScope.Children, new AndCondition(
+                new PropertyCondition(AutomationElement.ProcessIdProperty, app.Id), new PropertyCondition(AutomationElement.ClassNameProperty, "#32770")))
+                ?? AutomationElement.FromHandle(main).FindFirst(TreeScope.Children, new PropertyCondition(AutomationElement.ClassNameProperty, "#32770"));
+            foreach (var notice in new[] { true, false }) // 知らせのあとは、記録を開く画面
+            {
+                Assert.True(Until(() => Dialog(notice) != null), notice ? "知らせが出ない" : "続きが動かない");
+                Wait(500); // 出たダイアログの見張り(DialogWatch)が文言を読み終えるまで
+                ((WindowPattern)Dialog(notice)!.GetCurrentPattern(WindowPattern.Pattern)).Close();
+            }
+            Assert.True(Until(() => Shown() == null), "閉じない");
+            app.CloseMainWindow();
+            Assert.True(app.WaitForExit(5000), "閉じない");
+            Assert.Equal(0, app.ExitCode);
+        }
+        finally { File.SetAttributes(path, FileAttributes.Normal); }
     }
 
     [DesktopFact]

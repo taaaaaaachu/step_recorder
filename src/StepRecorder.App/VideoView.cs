@@ -28,7 +28,8 @@ sealed class VideoView : Image
         public volatile bool HasAudio;
     }
 
-    static readonly TimeSpan Settle = TimeSpan.FromSeconds(0.5); // 音の再生位置が飛んだ先からこれ以上離れていれば、まだ反映されていない
+    static readonly TimeSpan Settle = TimeSpan.FromSeconds(0.5); // 音の再生位置が、飛んだ先から進みえた範囲をこれ以上外れていれば、まだ反映されていない
+    static readonly TimeSpan SoundWait = TimeSpan.FromSeconds(5); // 音がこれだけ待っても鳴り始めなければ、音なしで進める
 
     readonly DispatcherTimer timer = new(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(30) };
     readonly Stopwatch clock = new();
@@ -42,6 +43,7 @@ sealed class VideoView : Image
     TimeSpan openedAt; // 開いた時刻。コマはここから数える(書き出しと同じ)
     bool playing, muted;
     MediaPlayer? sound;
+    TimeSpan shown; // 最後に出した時刻
     bool soundSettled; // 再生を始めた・飛んだあと、音の再生位置がそこに追いついたか。追いつくまでは飛んだ所で待つ
 
     /// <summary>今、音の再生位置を時計にしているか。</summary>
@@ -79,7 +81,7 @@ sealed class VideoView : Image
         }
         set
         {
-            origin = value;
+            origin = shown = value;
             if (clock.IsRunning) clock.Restart();
             else clock.Reset();
             if (clock.IsRunning && sound != null)
@@ -96,7 +98,7 @@ sealed class VideoView : Image
     {
         if (!clock.IsRunning || sound?.PlaybackSession is not { } session) return null;
         var at = session.Position;
-        if (!soundSettled && session.PlaybackState == MediaPlaybackState.Playing && (at - origin).Duration() < Settle) soundSettled = true;
+        if (!soundSettled && session.PlaybackState == MediaPlaybackState.Playing && at > origin - Settle && at < origin + clock.Elapsed * speed + Settle) soundSettled = true;
         return soundSettled ? at : origin;
     }
 
@@ -167,6 +169,8 @@ sealed class VideoView : Image
     {
         if (duration is not { } end) return;
         var at = Position;
+        if (sound != null && !soundSettled && clock.Elapsed > SoundWait) LoseSound(sound);
+        shown = at;
         Request(at);
         if (at < end) return;
         Pause();
@@ -211,17 +215,33 @@ sealed class VideoView : Image
         duration = stopAt is { } end && end < length ? end : length;
         if (p.HasAudio)
         {
-            sound = new MediaPlayer { AutoPlay = false, IsMuted = muted, Source = MediaSource.CreateFromUri(new Uri(p.Path)) };
+            var player = sound = new MediaPlayer { AutoPlay = false, IsMuted = muted };
+            player.MediaFailed += (_, _) => Dispatcher.BeginInvoke(() => LoseSound(player)); // 音の出る機器が無いなど
+            player.Source = MediaSource.CreateFromUri(new Uri(p.Path));
             sound.CommandManager.IsEnabled = false; // Windows のメディアの操作(音量を変えたときに出る表示など)に出さない
         }
         if (playing) StartClock();
     }
+
+    /// <summary>音を鳴らせない。今の所から、音なしで進める。</summary>
+    internal void LoseSound(MediaPlayer? failed)
+    {
+        if (failed == null || failed != sound) return; // もう別の動画を開いている
+        var at = clock.IsRunning ? shown : origin; // 失敗したあとの音の位置は当てにならない
+        sound = null;
+        failed.Dispose();
+        origin = at;
+        if (clock.IsRunning) clock.Restart();
+    }
+
+    internal MediaPlayer? Sound => sound;
 
     void StartClock()
     {
         clock.Start();
         if (sound == null) return;
         soundSettled = false;
+        shown = origin;
         sound.PlaybackSession.PlaybackRate = speed;
         sound.PlaybackSession.Position = Position;
         sound.Play();

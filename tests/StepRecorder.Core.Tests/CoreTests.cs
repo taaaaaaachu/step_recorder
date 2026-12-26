@@ -92,6 +92,101 @@ public class RecordingTests
     }
 
     [Fact]
+    public void 続けて記録で_最初のステップより前の操作は_前の記録に足さない()
+    {
+        var session = new Session();
+        new Recording(session).AddStep(CaptureTrigger.Manual, Win, "images/0001.png", 1, 1, DateTimeOffset.Now, Input("氏名", "山田"));
+        session.Steps[0].Description = "手で直した";
+        var rec = new Recording(session);
+        Assert.False(rec.AddOperation(Input("氏名", "鈴木")));
+        Assert.Equal(("手で直した", "山田"), (session.Steps[0].Description, Assert.Single(session.Steps[0].Operations).Text));
+        rec.AddStep(CaptureTrigger.Manual, Win, "images/0002.png", 1, 1, DateTimeOffset.Now);
+        Assert.True(rec.AddOperation(Input("氏名", "鈴木")));
+        Assert.Equal("『氏名』欄に「鈴木」と入力", session.Steps[1].Description);
+    }
+
+    [Fact]
+    public void 複数行の入力も_1つの手順になる()
+    {
+        var rec = new Recording(new Session());
+        var st = rec.AddStep(CaptureTrigger.Manual, Win, "images/0001.png", 1, 1, DateTimeOffset.Now, Input("備考", "一行目\r\n\n二行目"));
+        Assert.Equal(["『備考』欄に「一行目⏎⏎二行目」と入力"], Export.LinesOf(st));
+        Assert.Equal("一行目\r\n\n二行目", st.Operations[0].Text);
+    }
+
+    [Fact]
+    public void 部品名に改行があっても_1つの手順になる()
+    {
+        var rec = new Recording(new Session());
+        var st = rec.AddStep(CaptureTrigger.Manual, Win, "images/0001.png", 1, 1, DateTimeOffset.Now, new() { Kind = OperationKind.Click, Element = new("受注\r\n入力", "Button", "", null) });
+        Assert.Equal(["『受注 入力』ボタンをクリック"], Export.LinesOf(st));
+    }
+
+    [Fact]
+    public void Windowsの暦が和暦でも_西暦で書く()
+    {
+        var before = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            var ja = new System.Globalization.CultureInfo("ja-JP");
+            ja.DateTimeFormat.Calendar = new System.Globalization.JapaneseCalendar();
+            System.Globalization.CultureInfo.CurrentCulture = ja;
+            var at = new DateTimeOffset(2026, 11, 21, 9, 5, 0, TimeSpan.Zero);
+            Assert.NotEqual("2026", $"{at:yyyy}");
+            var s = new Session { TargetName = "App", CreatedAt = at };
+            Assert.Contains("(2026-11-21)", Export.Title(s));
+            Assert.Contains(("記録日時", "2026-11-21 09:05"), Export.EvidenceRows(s));
+            Assert.Equal("20261121-090500_App", Settings.SessionFolderName(at, "App"));
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = before; }
+    }
+
+    [Fact]
+    public void WPFのダイアログを開き直しても_同じ画面とみなす()
+    {
+        Step Of(string cls) => new() { Window = new("設定", cls, "App"), ScreenName = "設定" };
+        Assert.Equal(Export.ScreenOf(Of("HwndWrapper[App;;11111111-1111-1111-1111-111111111111]")), Export.ScreenOf(Of("HwndWrapper[App;;22222222-2222-2222-2222-222222222222]")));
+        Assert.NotEqual(Export.ScreenOf(Of("HwndWrapper[App;;1]")), Export.ScreenOf(Of("HwndWrapper[Other;;1]")));
+        Assert.Equal("#32770;1", WindowInfo.KindOf("#32770;1"));
+    }
+
+    [Fact]
+    public void 設定を今読めないだけなら_既定値で上書きしない()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "sr-settings-" + Guid.NewGuid() + ".json");
+        try
+        {
+            new Settings { OutputDir = @"D:\記録" }.Save(path);
+            using (new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                Assert.ThrowsAny<IOException>(() => Settings.Update(path, s => s.Fps = 60));
+            Assert.Equal(@"D:\記録", Settings.Load(path).OutputDir);
+            using (var locked = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                Settings.Load(path, out var unreadable);
+                Assert.True(unreadable);
+                _ = Task.Run(() => { Thread.Sleep(150); locked.Dispose(); });
+                Assert.Equal(@"D:\記録", Settings.Load(path, out unreadable).OutputDir); // すぐ外れるロックなら待つ
+                Assert.False(unreadable);
+            }
+            File.WriteAllText(path, "{壊れた");
+            Assert.Equal(60, Settings.Update(path, s => s.Fps = 60).Fps); // 壊れたものは作り直す
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public void 過ぎた時点の値を答え_古いものは忘れる()
+    {
+        var trail = new Trail<int>(1, keep: 100);
+        trail.Add(10, 2);
+        trail.Add(20, 2);
+        trail.Add(30, 3);
+        Assert.Equal([1, 2, 2, 3, 3], new long[] { 0, 10, 29, 30, 99 }.Select(trail.At));
+        trail.Add(200, 4);
+        Assert.Equal([3, 3, 4], new long[] { 0, 199, 200 }.Select(trail.At));
+    }
+
+    [Fact]
     public void ステップが無いときの操作は捨てる() =>
         Assert.False(new Recording(new Session()).AddOperation(Input("a", "b")));
 }
@@ -396,6 +491,39 @@ public class VideoExportTests
         {
             if (Directory.Exists(src)) Directory.Delete(src, true);
             if (Directory.Exists(dst)) Directory.Delete(dst, true);
+        }
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)] // 前の index.html が、書き出したものではない
+    public void 書き出し直すと_使わなくなった画像と動画だけを消す(bool ours)
+    {
+        var src = Path.Combine(Path.GetTempPath(), "sr-src-" + Guid.NewGuid());
+        var dst = Path.Combine(Path.GetTempPath(), "sr-dst-" + Guid.NewGuid());
+        try
+        {
+            var s = Sample();
+            Directory.CreateDirectory(Path.Combine(src, "images"));
+            foreach (var st in s.Steps) File.WriteAllText(Path.Combine(src, st.ImageFile), "");
+            void Write(ClipFormat format) => Export.ExportForDistribution(s, src, dst, GroupMode.Sequence, format, (_, clip, poster) =>
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(clip)!);
+                foreach (var f in new[] { clip, poster }) if (f != null) File.WriteAllText(f, "");
+            });
+            Write(ClipFormat.Mp4);
+            foreach (var f in new[] { "images/0009-20261121090500123.png", "images/logo.png", "clips/memo.mp4" }) File.WriteAllText(Path.Combine(dst, f), "");
+            if (!ours) File.WriteAllText(Path.Combine(dst, Export.HtmlFile), "<html></html>");
+            Assert.Equal(ours, Export.IsDistribution(dst));
+            s.Steps.RemoveAll(st => st.VideoFile == null);
+            Write(ClipFormat.Gif);
+            var left = Directory.GetFiles(dst, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(dst, f).Replace('\\', '/')).Order(StringComparer.Ordinal);
+            Assert.Equal(ours ? ["clips/0002.gif", "clips/memo.mp4", "images/logo.png", "index.html"]
+                : ["clips/0002.gif", "clips/0002.mp4", "clips/0002.png", "clips/memo.mp4", "images/0001.png", "images/0009-20261121090500123.png", "images/logo.png", "index.html"], left);
+        }
+        finally
+        {
+            foreach (var d in new[] { src, dst }) if (Directory.Exists(d)) Directory.Delete(d, true);
         }
     }
 

@@ -97,7 +97,16 @@ public sealed class RecorderE2ETests : IDisposable
         Wait(1000); // 起動直後のウィンドウの描画(開くアニメーション)が終わるのを待つ
 
         var without = WindowCapture.Capture(main, cursor: false)!;
-        var with = WindowCapture.Capture(main, cursor: true)!;
+        var with = without;
+        var steady = false;
+        for (var i = 0; i < 5 && !steady; i++) // 撮る間にウィンドウの描画が変わっていれば、撮り直す
+        {
+            if (i > 0) Wait(500);
+            without = WindowCapture.Capture(main, cursor: false)!;
+            with = WindowCapture.Capture(main, cursor: true)!;
+            steady = VideoE2ETests.Bgr24(without.Image).AsSpan().SequenceEqual(VideoE2ETests.Bgr24(WindowCapture.Capture(main, cursor: false)!.Image));
+        }
+        Assert.True(steady, "ウィンドウの描画が落ち着かない");
         if (Environment.GetEnvironmentVariable("STEP_RECORDER_E2E_OUT") is { Length: > 0 } outDir)
             WindowCapture.SavePng(with.Image, Path.Combine(outDir, "cursor.png"));
         Assert.Equal((without.Image.PixelWidth, without.Image.PixelHeight), (with.Image.PixelWidth, with.Image.PixelHeight));
@@ -256,12 +265,50 @@ public sealed class RecorderE2ETests : IDisposable
         try
         {
             var engine = new RecorderEngine(new AppTarget(target), file, new Settings { DefaultMode = RecordMode.Click });
+            string? told = null;
+            engine.Failed += m => told = m;
             engine.Start();
             engine.CaptureManual();
             Wait(500);
             Assert.Empty(engine.Stop().Steps);
+            Assert.Equal("画像を保存できませんでした", told);
+            Assert.Equal(1, engine.LostSteps);
         }
         finally { File.Delete(file); }
+    }
+
+    [DesktopFact]
+    public void 書き終えられなかった動画のファイルは消す()
+    {
+        target = Open(SampleExe);
+        var path = Path.Combine(Directory.CreateDirectory(dir).FullName, "video.mp4");
+        using (new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.Delete)) // 書けないが消せる
+        {
+            var engine = new RecorderEngine(new AppTarget(target), dir, new Settings { DefaultMode = RecordMode.Video });
+            engine.Start();
+            Wait(500);
+            Assert.Empty(engine.Stop().Videos);
+        }
+        Assert.False(File.Exists(path));
+    }
+
+    [DesktopFact]
+    public void 動画の表紙を作れなくても_動画と操作は残す()
+    {
+        target = Open(SampleExe);
+        File.WriteAllText(Path.Combine(Directory.CreateDirectory(dir).FullName, "images"), ""); // images フォルダを作れない
+        var engine = new RecorderEngine(new AppTarget(target), dir, new Settings { DefaultMode = RecordMode.Manual });
+        string? told = null;
+        engine.Failed += m => told = m;
+        engine.Start();
+        engine.ToggleClip();
+        Wait(1000);
+        engine.ToggleClip();
+        var step = Assert.Single(engine.Stop().Steps);
+        Assert.True(File.Exists(Path.Combine(dir, step.VideoFile!)));
+        Assert.True(step.ImageWidth > 0 && step.ImageHeight > 0);
+        Assert.Equal("動画の表紙を保存できませんでした", told);
+        Assert.Equal(0, engine.LostSteps);
     }
 
     /// <summary>録画の大きさは始めたときのウィンドウで決まるので、最小化したままでは録れない。</summary>
@@ -275,7 +322,7 @@ public sealed class RecorderE2ETests : IDisposable
         Assert.True(app.IsAvailable && app.IsMinimized);
         var engine = new RecorderEngine(app, dir, new Settings { DefaultMode = RecordMode.Video });
         string? told = null;
-        engine.VideoFailed += m => told = m;
+        engine.Failed += m => told = m;
         engine.Start();
         Assert.True(Until(() => told != null));
         Assert.Equal("録画を始められませんでした", told);

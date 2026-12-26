@@ -6,7 +6,7 @@ public static class Describer
     public static string Describe(Operation op) => op.Kind switch
     {
         OperationKind.Click => DescribeClick(op),
-        OperationKind.TextInput => $"{Target(op.Element, "欄")}に「{op.Text}」と入力",
+        OperationKind.TextInput => $"{Target(op.Element, "欄")}に「{op.Text?.ReplaceLineEndings("⏎")}」と入力",
         OperationKind.KeyPress => $"{op.Keys} を押す",
         _ => "",
     };
@@ -29,7 +29,7 @@ public static class Describer
     }
 
     static string Target(ElementInfo? e, string noun) =>
-        string.IsNullOrWhiteSpace(e?.Name) ? $"入力{noun}" : $"『{e.Name}』{noun}";
+        string.IsNullOrWhiteSpace(e?.Name) ? $"入力{noun}" : $"『{e.Name.ReplaceLineEndings(" ")}』{noun}";
 
 
     /// <summary>UIA の ControlType 名(英語)を説明文用の名詞にする。</summary>

@@ -18,6 +18,9 @@ public sealed class BrowserE2ETests : IDisposable
         <p><input id="who" aria-label="氏名" autocomplete="off"> <input id="mail" aria-label="メール" autocomplete="off">
         <input id="pin" type="password" aria-label="暗証" autocomplete="off"> <input id="agree" type="checkbox" aria-label="同意">
         <p><input id="money" aria-label="金額" autocomplete="off" onblur="this.value = Number(this.value).toLocaleString()"> <input type="password" aria-label="暗証2" autocomplete="off">
+        <p><input id="heavy" aria-label="照会" value="A001" autocomplete="off" onblur="const t = performance.now(); while (performance.now() - t < 1500);"> <input id="pin3" type="password" aria-label="暗証3" autocomplete="off">
+        <input id="chat" aria-label="発言" autocomplete="off" onkeydown="if (event.key == 'Enter') this.value = ''">
+        <button id="eye" onclick="pin3.type = 'text'; pin3.focus()">表示</button>
         <p><input class="city" id="city" aria-label="都市" data-delay="0"> <p><input class="city" id="slow" aria-label="駅" data-delay="400">
         <script>
         for (const box of document.querySelectorAll('.city')) {
@@ -109,6 +112,25 @@ public sealed class BrowserE2ETests : IDisposable
         Assert.Equal($"{name}=osaka", inputs[^1]);
     }
 
+    [ChromeFact]
+    public void Enterのあと値が残る欄で打ち直しても_時間がたてば文字が見える()
+    {
+        var hwnd = OpenPage();
+        ClickOn(hwnd, "who");
+        var engine = Record();
+        engine.ToggleClip();
+        Wait(1000);
+        Keys(hwnd, "10");
+        PressKeys(hwnd, 0x0D);
+        Wait(500);
+        PressKeys(hwnd, Ctrl, 'A');
+        Keys(hwnd, "1");
+        PressKeys(hwnd, Ctrl, 'C'); // 確かめている途中の、ほかのキー
+        Wait(4500);
+        engine.ToggleClip();
+        Assert.Equal(["1", "0", "1"], Chars(Stop(engine)));
+    }
+
     /// <summary>打ってすぐ Tab を押し、離れると書式も変わる。前の欄の値が変わっても、パスワードを伏せたままにする。</summary>
     [ChromeTheory]
     [InlineData(0)]
@@ -120,12 +142,98 @@ public sealed class BrowserE2ETests : IDisposable
         var engine = Record();
         engine.ToggleClip();
         Wait(1000);
-        foreach (var vk in new ushort[] { '1', '2', '3', '4', Tab, 'X', 'Y', 'Z' }) { PressKeys(hwnd, vk); Wait(interval); }
+        foreach (var vk in new ushort[] { '1', '2', '3', '4', Tab, '1', 'Y', 'Z' }) { PressKeys(hwnd, vk); Wait(interval); }
         Wait(2500);
         Assert.Equal("1,234", ValueOf(hwnd, "money"));
         engine.ToggleClip();
         var keys = Stop(engine).Steps.Single(s => s.VideoFile != null).Keys!.Where(k => k.IsChar).Select(k => k.Text.ToLowerInvariant()).ToList();
         Assert.Equal(["●", "●", "●"], keys[^3..]);
+    }
+
+    static List<string> Chars(Session s) => [.. s.Steps.Single(x => x.VideoFile != null).Keys!.Where(k => k.IsChar).Select(k => k.Text.ToLowerInvariant())];
+
+    /// <summary>欄を離れるとページがしばらく固まり、その間に打ったパスワードがあとから入る。打っていない欄から、Tab とクリックで移る。</summary>
+    [ChromeTheory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ページが固まっている間に打っても_パスワードは伏せたまま(bool tab)
+    {
+        var hwnd = OpenPage();
+        ClickOn(hwnd, "heavy");
+        Wait(500);
+        var engine = Record();
+        engine.ToggleClip();
+        Wait(1000);
+        if (tab) PressKeys(hwnd, Tab); else ClickOn(hwnd, "pin3");
+        foreach (var c in "SECRET") { PressKeys(hwnd, c); Wait(200); }
+        Wait(3500);
+        engine.ToggleClip();
+        var session = Stop(engine);
+        Assert.Equal(Enumerable.Repeat("●", 6), Chars(session));
+        Assert.DoesNotContain(Inputs(session), i => i.StartsWith("照会"));
+    }
+
+    [ChromeFact]
+    public void Enterで送る欄に続けて打っても_文字が見える()
+    {
+        var hwnd = OpenPage();
+        ClickOn(hwnd, "chat");
+        var engine = Record();
+        engine.ToggleClip();
+        Wait(1000);
+        Keys(hwnd, "abc");
+        PressKeys(hwnd, 0x0D);
+        Wait(300);
+        Keys(hwnd, "def");
+        PressKeys(hwnd, 0x0D);
+        Wait(500);
+        Keys(hwnd, "5");
+        PressKeys(hwnd, 0x0D);
+        Wait(500);
+        Keys(hwnd, "78");
+        PressKeys(hwnd, 0x0D);
+        Wait(1500);
+        engine.ToggleClip();
+        var session = Stop(engine);
+        Assert.Equal(["a", "b", "c", "d", "e", "f", "5", "7", "8"], Chars(session));
+        Assert.DoesNotContain("発言=", Inputs(session));
+        Assert.Contains("発言=abc", Inputs(session));
+    }
+
+    [ChromeFact]
+    public void ページの余白を押してから打ったキーも_時間がたてば見える()
+    {
+        var hwnd = OpenPage();
+        var engine = Record();
+        engine.ToggleClip();
+        Wait(1000);
+        var page = AutomationElement.FromHandle(hwnd).FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document)).Current.BoundingRectangle;
+        Click(hwnd, (int)page.Right - 60, (int)page.Bottom - 60);
+        Wait(300);
+        Keys(hwnd, "j");
+        Wait(5500);
+        engine.ToggleClip();
+        Assert.Equal(["j"], Chars(Stop(engine)));
+    }
+
+    [ChromeFact]
+    public void パスワードを表示してから直しても_伏せたまま()
+    {
+        var hwnd = OpenPage();
+        ClickOn(hwnd, "pin3");
+        var engine = Record();
+        engine.ToggleClip();
+        Wait(1000);
+        Keys(hwnd, "ab");
+        ClickOn(hwnd, "eye");
+        Wait(500);
+        Keys(hwnd, "c");
+        Wait(2500);
+        Assert.Equal("abc", ValueOf(hwnd, "pin3"), ignoreCase: true);
+        engine.ToggleClip();
+        var session = Stop(engine);
+        Assert.Equal(["●", "●", "●"], Chars(session));
+        Assert.All(Inputs(session), i => Assert.Equal("暗証3=●●●●", i));
     }
 
     [ChromeFact]
@@ -152,6 +260,27 @@ public sealed class BrowserE2ETests : IDisposable
         PressKeys(hwnd, Space);
         Wait(2000);
         Assert.Equal(["氏名=ab"], Inputs(Stop(engine)));
+    }
+
+    [ChromeFact]
+    public void チェックボックスの上のSpaceは_キー操作として残り_伏せられない()
+    {
+        var hwnd = OpenPage();
+        ClickOn(hwnd, "who");
+        var engine = Record();
+        engine.ToggleClip();
+        Wait(1000);
+        for (var i = 0; i < 3; i++) { PressKeys(hwnd, Tab); Wait(100); }
+        Wait(300);
+        PressKeys(hwnd, Space);
+        Wait(200);
+        PressKeys(hwnd, Tab);
+        Wait(500);
+        engine.ToggleClip();
+        var session = Stop(engine);
+        Assert.Contains("Space", session.Steps.SelectMany(s => s.Operations).Select(o => o.Keys));
+        var key = Assert.Single(session.Steps.Single(s => s.VideoFile != null).Keys!, k => k.IsChar);
+        Assert.NotEqual("●", key.Text);
     }
 
     [ChromeTheory]

@@ -287,6 +287,28 @@ public sealed class EditorSmokeTests : IDisposable
         Assert.True(Exists(2) && Exists(3));
     }
 
+    [DesktopFact]
+    public void 保存していない編集があれば_Windowsの終了を待ってもらう()
+    {
+        var rec = new Recording(new Session { TargetName = "Demo", CreatedAt = DateTimeOffset.Now });
+        WindowCapture.SavePng(Solid(200, 100, Colors.SteelBlue), Path.Combine(dir, rec.NextImageFile));
+        rec.AddStep(CaptureTrigger.Manual, new("画面", "W", "Demo"), rec.NextImageFile, 200, 100, DateTimeOffset.Now);
+        SessionStore.Save(rec.Session, dir);
+        app = Open(AppExe, $"\"{dir}\"");
+        var editor = app.MainWindowHandle;
+        ((ValuePattern)Find(editor, "Description").GetCurrentPattern(ValuePattern.Pattern)).SetValue("直した");
+        Wait(300);
+        Assert.False(AskToEndSession(app));
+        Wait(1000);
+        Assert.False(app.HasExited);
+        ((InvokePattern)Find(editor, new PropertyCondition(AutomationElement.NameProperty, "保存")).GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        Wait(500);
+        Assert.Equal("直した", SessionStore.Load(dir).Steps[0].Description);
+        AskToEndSession(app); // 終わる途中のウィンドウの返事は当てにならないので、終わったかで見る
+        Assert.True(app.WaitForExit(5000), "保存したのに終わらない");
+        Assert.Equal(0, app.ExitCode); // 落ちたのではない
+    }
+
     /// <summary>メッセージボックスのボタン(「はい(Y)」など)を押す。</summary>
     void Answer(string button)
     {

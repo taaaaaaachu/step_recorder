@@ -28,6 +28,20 @@ public class KeyClassifierTests
     [InlineData(0xAD, true, false, false, false, false, KeyKind.Shortcut, "Ctrl+ミュート")]
     public void 分類(int vk, bool ctrl, bool alt, bool shift, bool win, bool ime, KeyKind kind, string name) =>
         Assert.Equal((kind, name), KeyClassifier.Classify(vk, ctrl, alt, shift, win, ime));
+
+    [Theory]
+    [InlineData(0x13)] // Pause
+    [InlineData(0x14)] // CapsLock
+    [InlineData(0x19)] // 半角/全角
+    [InlineData(0x1C)] // 変換
+    [InlineData(0x1D)] // 無変換
+    [InlineData(0x2C)] // PrintScreen
+    [InlineData(0x5D)] // アプリケーションキー
+    [InlineData(0x90)] // NumLock
+    [InlineData(0xF3)] // 半角/全角
+    [InlineData(0xF4)]
+    public void 文字を打たないキーは入力として扱わない(int vk) =>
+        Assert.Equal((KeyKind.Ignore, ""), KeyClassifier.Classify(vk, false, false, false, false, true));
 }
 
 public class ClickRulesTests

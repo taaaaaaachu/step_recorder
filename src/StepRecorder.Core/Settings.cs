@@ -33,20 +33,39 @@ public sealed class Settings
     public static string DefaultPath { get; set; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "step_recorder", "settings.json");
 
-    /// <summary>無い・壊れている場合は既定値。</summary>
-    public static Settings Load(string path)
+    /// <summary>無い・壊れている・読めない場合は既定値。</summary>
+    public static Settings Load(string path) => Load(path, out _);
+
+    /// <summary>無い・壊れている場合は既定値。ロックなどで読めなければ少し待って読み直し、それでも読めなければ unreadable を true にして既定値。</summary>
+    public static Settings Load(string path, out bool unreadable)
+    {
+        unreadable = false;
+        for (var i = 0; ; i++)
+        {
+            try { return Read(path); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (i < 5) { Thread.Sleep(100); continue; }
+                unreadable = true;
+                return new();
+            }
+        }
+    }
+
+    /// <summary>無い・壊れている場合は既定値。ロックなどで今読めないだけなら例外。</summary>
+    static Settings Read(string path)
     {
         try { return JsonSerializer.Deserialize<Settings>(File.ReadAllText(path), SessionStore.Options) ?? new(); }
-        catch (Exception e) when (e is IOException or JsonException or UnauthorizedAccessException) { return new(); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or JsonException) { return new(); }
     }
 
     /// <summary>
     /// 設定を変えるときは必ずこれを使う。今のファイルを読み直してから変える所だけを変える
-    /// (前に読んだものを丸ごと書くと、他の画面が保存した値を戻してしまう)。
+    /// (前に読んだものを丸ごと書くと、他の画面が保存した値を戻してしまう)。読み書きできなければ例外(読めないまま書くと、ほかの設定が既定値に戻る)。
     /// </summary>
     public static Settings Update(string path, Action<Settings> change)
     {
-        var settings = Load(path);
+        var settings = Read(path);
         change(settings);
         settings.Save(path);
         return settings;
@@ -60,5 +79,5 @@ public sealed class Settings
 
     /// <summary>新しい記録用フォルダ名(例: 20261121-174100_App)。</summary>
     public static string SessionFolderName(DateTimeOffset t, string targetName) =>
-        $"{t:yyyyMMdd-HHmmss}_{string.Concat(targetName.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c))}";
+        $"{t.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)}_{string.Concat(targetName.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c))}";
 }

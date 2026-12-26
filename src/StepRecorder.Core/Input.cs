@@ -28,11 +28,15 @@ public static class KeyClassifier
         if (vk == VK_TAB || IsSpecial(vk))
             return (KeyKind.Shortcut, Combine(name!, false, false, shift, false));
 
-        // カーソル移動だけのキーは値を変えないので入力として扱わない
-        if (vk is >= 0x21 and <= 0x28 or 0x2D) return (KeyKind.Ignore, "");
+        // カーソル移動だけのキーと、文字を打たないキー(日本語入力の切り替え・変換、CapsLock・NumLock、PrintScreen など)は、入力として扱わない
+        if (vk is >= 0x21 and <= 0x28 or 0x2D or 0x13 or 0x14 or (>= 0x15 and <= 0x1A) or (>= 0x1C and <= 0x1F) or 0x2C or 0x5D or 0x5F or 0x90 or 0x91 or (>= 0xF0 and <= 0xF6))
+            return (KeyKind.Ignore, "");
 
         return (KeyKind.Typing, "");
     }
+
+    /// <summary>Delete・Space を、文字の入力ではなくキー操作とみなすときの名前。</summary>
+    public static string OperationName(int vk, bool shift) => Combine(KeyName(vk)!, false, false, shift, false);
 
     /// <summary>
     /// ブラウザー・音量・メディアなどの専用のキー(VK_BROWSER_BACK〜VK_LAUNCH_APP2)。キーボードの専用キーのほか、

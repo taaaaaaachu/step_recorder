@@ -135,6 +135,17 @@ static class Desktop
 
     public static void Wait(int ms) => Thread.Sleep(ms);
 
+    [DllImport("user32.dll")] static extern bool EnumWindows(Native.EnumWindowsProc proc, nint l);
+    [DllImport("user32.dll")] static extern nint SendMessageTimeoutW(nint hwnd, uint msg, nint w, nint l, uint flags, uint timeout, out nint result);
+
+    /// <summary>Windows の終了の問い合わせを、アプリのすべてのウィンドウに送る。1 つでも断れば false。</summary>
+    public static bool AskToEndSession(Process app)
+    {
+        var windows = new List<nint>();
+        EnumWindows((h, _) => { if (Native.ProcessId(h) == app.Id) windows.Add(h); return true; }, 0);
+        return windows.Select(h => SendMessageTimeoutW(h, 0x11 /*WM_QUERYENDSESSION*/, 0, 0, 2, 3000, out var ok) == 0 || ok != 0).ToList().All(x => x);
+    }
+
     /// <summary>cond が成り立つまで待つ(最大 timeoutMs)。成り立ったかを返す。</summary>
     public static bool Until(Func<bool> cond, int timeoutMs = 5000)
     {

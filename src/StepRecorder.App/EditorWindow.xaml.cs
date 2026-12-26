@@ -13,7 +13,7 @@ using Geometry = StepRecorder.Core.Geometry;
 
 namespace StepRecorder.App;
 
-public partial class EditorWindow : Window
+public partial class EditorWindow : Window, ISessionGuard
 {
     /// <summary>一覧の1行。</summary>
     sealed record StepView(Step Step, BitmapSource? Thumb, string Header, string Summary, Screen Screen);
@@ -107,25 +107,33 @@ public partial class EditorWindow : Window
 
     // ---- 一覧 ----
 
-    /// <summary>一覧を作り直し、session.Steps の select 番目を選ぶ。画面一覧モードでは出力と同じく画面ごとに区切る。スクロール位置は保つ。</summary>
-    void RefreshList(int select)
+    /// <summary>
+    /// 一覧を作り直し、session.Steps の select 番目を選ぶ。画面一覧モードでは出力と同じく画面ごとに区切る。スクロール位置は保つ。
+    /// rowsOnly なら、選んでいるステップの表示(見ている時刻や選んだ枠など)は変えない。regrouped は区切り方を変えたか(前のスクロール位置は意味がない)。
+    /// </summary>
+    void RefreshList(int select, bool rowsOnly = false, bool regrouped = false)
     {
         UpdateTicks();
         var scroller = Descendant<ScrollViewer>(Steps);
         var (offset, selected, focused) = (scroller?.VerticalOffset ?? 0, Steps.SelectedIndex, Steps.IsKeyboardFocusWithin);
         var items = session.Steps.Select((s, i) =>
-            new StepView(s, Thumb(s), $"{i + 1}. {s.ScreenName}{VideoMark(s)}", s.Description, Export.ScreenOf(s))).ToList();
+        {
+            var thumb = Thumb(s);
+            return new StepView(s, thumb, $"{i + 1}. {s.ScreenName}{VideoMark(s)}{(thumb == null ? "  ⚠ 画像を読めません" : "")}", s.Description, Export.ScreenOf(s));
+        }).ToList();
+        keepStep = rowsOnly;
         Steps.ItemsSource = items;
         var view = CollectionViewSource.GetDefaultView(items);
         if ((GroupMode)Group.SelectedIndex == GroupMode.ByScreen) view.GroupDescriptions.Add(new PropertyGroupDescription(nameof(StepView.Screen)));
         if (items.Count > 0) Steps.SelectedItem = items[Math.Clamp(select, 0, items.Count - 1)];
         else ShowStep(null);
+        keepStep = false;
         if (scroller == null) return; // まだ表示していない
         Steps.UpdateLayout(); // 中身の高さが決まってからでないと、先頭に丸められる
-        scroller.ScrollToVerticalOffset(offset);
+        if (!regrouped) scroller.ScrollToVerticalOffset(offset);
         Steps.UpdateLayout();
         // 選んだ位置が変わったときだけ、見える所まで動かす(説明を書き終えただけでは動かさない)
-        if (Steps.SelectedIndex != selected && Steps.SelectedItem is { } item) Steps.ScrollIntoView(item);
+        if ((regrouped || Steps.SelectedIndex != selected) && Steps.SelectedItem is { } item) Steps.ScrollIntoView(item);
         if (!focused) return;
         // 続けてキーで操作できるよう、作り直して外れたフォーカスを戻す
         Steps.UpdateLayout();
@@ -152,27 +160,36 @@ public partial class EditorWindow : Window
     BitmapSource? Thumb(Step s)
     {
         // ponytail: 読む幅は固定。一覧をとても広げる(サムネイルが 240 を超える)と、拡大率 200% ではぼやける。困ったら幅に応じて読み直す
-        if (!thumbs.TryGetValue(s.ImageFile, out var t)) thumbs[s.ImageFile] = t = Load(s, 480);
+        if (!thumbs.TryGetValue(s.ImageFile, out var t) && (t = Load(s, 480)) != null) thumbs[s.ImageFile] = t;
         return t;
     }
 
-    /// <summary>画像を読む。ファイルをロックしないよう OnLoad で読み切る。</summary>
+    /// <summary>画像を読む。ファイルをロックしないよう OnLoad で読み切る。無いか、壊れているなどで読めなければ null(ほかのステップは編集できるように)。</summary>
     BitmapSource? Load(Step s, int decodeWidth = 0)
     {
         var path = System.IO.Path.Combine(dir, s.ImageFile);
         if (!File.Exists(path)) return null;
-        var b = new BitmapImage();
-        b.BeginInit();
-        b.UriSource = new Uri(path);
-        b.CacheOption = BitmapCacheOption.OnLoad;
-        b.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
-        if (decodeWidth > 0) b.DecodePixelWidth = decodeWidth;
-        b.EndInit();
-        b.Freeze();
-        return b;
+        try
+        {
+            var b = new BitmapImage();
+            b.BeginInit();
+            b.UriSource = new Uri(path);
+            b.CacheOption = BitmapCacheOption.OnLoad;
+            b.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
+            if (decodeWidth > 0) b.DecodePixelWidth = decodeWidth;
+            b.EndInit();
+            b.Freeze();
+            return b;
+        }
+        catch (Exception) { return null; }
     }
 
-    void Steps_SelectionChanged(object sender, SelectionChangedEventArgs e) => ShowStep(Current);
+    bool keepStep; // 一覧の行だけを作り直している
+
+    void Steps_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!keepStep) ShowStep(Current);
+    }
 
     /// <summary>サムネイルを一覧の幅に合わせて大きくする。既定の幅(約 320)で 110。</summary>
     void Steps_SizeChanged(object sender, SizeChangedEventArgs e) => Steps.Resources["ThumbWidth"] = Math.Max(110, e.NewSize.Width * 0.34);
@@ -204,8 +221,7 @@ public partial class EditorWindow : Window
         LeaveVideoView();
         StopClip();
         ShowClipBar(s);
-        PlayButton.Visibility = SpeedBox.Visibility = FpsBox.Visibility = KeysBox.Visibility = MouseBox.Visibility = AudioBox.Visibility = s?.VideoFile != null ? Visibility.Visible : Visibility.Collapsed;
-        if (s?.VideoFile != null) ShowOverlayBoxes(s);
+        ShowStage(s);
         ToolAdd.IsEnabled = s?.VideoFile == null; // 動画には強調枠を付けない
         if (s?.VideoFile != null && ToolAdd.IsChecked == true) ToolSelect.IsChecked = true;
         if (s?.VideoTime is { } t && session.FullVideo(s.TimelineVideo) is { } v) // タイムラインもその全編のその時刻へ
@@ -214,10 +230,17 @@ public partial class EditorWindow : Window
             MoveSlider(t);
         }
         Picture.Source = s == null ? null : Load(s);
-        // 画像は撮影時のピクセル寸法で置き、ズームは拡大縮小の変換だけで行う。座標はそのまま画像内のピクセル
-        if (s != null) SetStageSize(s.ImageWidth, s.ImageHeight);
         if (fit) FitZoom();
         else Redraw();
+    }
+
+    /// <summary>表示欄の大きさと、動画のボタン・チェックをステップに合わせる。</summary>
+    void ShowStage(Step? s)
+    {
+        PlayButton.Visibility = SpeedBox.Visibility = FpsBox.Visibility = KeysBox.Visibility = MouseBox.Visibility = AudioBox.Visibility = s?.VideoFile != null ? Visibility.Visible : Visibility.Collapsed;
+        if (s?.VideoFile != null) ShowOverlayBoxes(s);
+        // 画像は撮影時のピクセル寸法で置き、ズームは拡大縮小の変換だけで行う。座標はそのまま画像内のピクセル
+        if (s != null) SetStageSize(s.ImageWidth, s.ImageHeight);
     }
 
     void Move(int delta)
@@ -273,8 +296,8 @@ public partial class EditorWindow : Window
         if (!textCheckpointed) return;
         textCheckpointed = false;
         // 一覧のステップを押して離れたときは、選び終えてから作り直す(先に作り直すと、押した行が無くなって選べない)
-        if (Steps.IsKeyboardFocusWithin) Dispatcher.BeginInvoke(() => RefreshList(CurrentIndex));
-        else RefreshList(CurrentIndex);
+        if (Steps.IsKeyboardFocusWithin) Dispatcher.BeginInvoke(() => RefreshList(CurrentIndex, rowsOnly: true));
+        else RefreshList(CurrentIndex, rowsOnly: true);
     }
 
     // ---- 強調枠とトリミング ----
@@ -778,6 +801,8 @@ public partial class EditorWindow : Window
         Player.Visibility = Visibility.Collapsed;
         HideOverlays();
         Picture.Visibility = Overlay.Visibility = Visibility.Visible;
+        ShowStage(Current);
+        if (fit) FitZoom();
     }
 
     void SetFullPlaying(bool playing)
@@ -878,6 +903,7 @@ public partial class EditorWindow : Window
     void FullPlay_Click(object sender, RoutedEventArgs e)
     {
         ShowVideoView();
+        if (!fullPlaying && TimeSlider.Value > TimeSlider.Maximum - 1.0 / (RecordedFps(full!.File) ?? FrameRate.Default)) TimeSlider.Value = 0; // 終わりまで見たら先頭から
         SetFullPlaying(!fullPlaying);
     }
 
@@ -1101,7 +1127,15 @@ public partial class EditorWindow : Window
             MessageBox.Show(this, "そのフォルダには記録が入っています。上書きして元の画像を失わないよう、別のフォルダを選んでください。", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Warning);
             return;
         }
-        if (File.Exists(System.IO.Path.Combine(outDir, Export.HtmlFile)) && MessageBox.Show(this, $"そのフォルダには {Export.HtmlFile} があります。上書きしますか?",
+        bool again;
+        try { again = Export.IsDistribution(outDir); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            MessageBox.Show(this, $"書き出せませんでした: {ex.Message}", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Error);
+            return;
+        }
+        if (File.Exists(System.IO.Path.Combine(outDir, Export.HtmlFile)) && MessageBox.Show(this, $"そのフォルダには {Export.HtmlFile} があります。上書きしますか?"
+                + (again ? "\n前に書き出した画像・動画のうち、今回使わないものは消します。" : ""),
                 "step_recorder", MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
         ExportForDistribution(System.IO.Path.Combine(outDir, Export.HtmlFile),
             (snapshot, mode, format, makeClip) => Export.ExportForDistribution(snapshot, dir, outDir, mode, format, makeClip));
@@ -1151,7 +1185,7 @@ public partial class EditorWindow : Window
             IsEnabled = true;
             Activate();
         }
-        Process.Start(new ProcessStartInfo(html) { UseShellExecute = true });
+        OpenInShell(html);
     }
 
     // ---- 表示欄を別ウインドウに出す ----
@@ -1225,7 +1259,7 @@ public partial class EditorWindow : Window
     {
         if (loading) return;
         MarkDirty();
-        RefreshList(CurrentIndex);
+        RefreshList(CurrentIndex, regrouped: true);
     }
 
     void MarkDirty() => dirty = true;
@@ -1296,7 +1330,7 @@ public partial class EditorWindow : Window
         // 記録中に落ちた記録では、session.json だけが新しい
         var (html, json) = (System.IO.Path.Combine(dir, Export.HtmlFile), System.IO.Path.Combine(dir, SessionStore.FileName));
         if ((dirty || !File.Exists(html) || File.GetLastWriteTimeUtc(html) < File.GetLastWriteTimeUtc(json)) && !Save()) return;
-        Process.Start(new ProcessStartInfo(html) { UseShellExecute = true });
+        OpenInShell(html);
     }
 
     /// <summary>「続けて記録」で閉じたか。開いた側が開始画面を続けて記録の状態で出す。</summary>
@@ -1310,8 +1344,16 @@ public partial class EditorWindow : Window
         Close();
     }
 
-    void OpenFolder_Click(object sender, RoutedEventArgs e) =>
-        Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+    void OpenFolder_Click(object sender, RoutedEventArgs e) => OpenInShell(dir);
+
+    /// <summary>既定のアプリで開く。保存先が外れているなどで開けなければ知らせる。</summary>
+    void OpenInShell(string path)
+    {
+        try { Process.Start(new ProcessStartInfo(path) { UseShellExecute = true }); }
+        catch (Exception ex) { MessageBox.Show(this, $"開けませんでした: {ex.Message}\n{path}", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Error); }
+    }
+
+    string? ISessionGuard.HoldSession() => dirty ? "保存していない編集があります" : null;
 
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {

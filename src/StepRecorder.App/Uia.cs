@@ -34,16 +34,33 @@ static class Uia
             new OrCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.ComboBox), new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit)))) is { } e
             && Describe(e) is { IsInput: true } field ? field : null);
 
-    static FocusedField Describe(AutomationElement e)
+    // 部品の情報を、アプリの画面のスレッドがその場で答えるもの。固まっている間は答えが返らない
+    static readonly string[] Direct = ["WPF", "WinForm", "Win32", "XAML"];
+
+    internal static FocusedField Describe(AutomationElement e)
     {
         var type = e.Current.ControlType;
         // ブラウザーのページ本体は、URL を値に持つ読み取り専用の Document
         var input = type == ControlType.Edit || type == ControlType.ComboBox || type == ControlType.Spinner || type == ControlType.Document && !IsReadOnly(e);
+        var text = !e.TryGetCurrentPattern(ValuePattern.Pattern, out _) && e.TryGetCurrentPattern(TextPattern.Pattern, out _); // 端末や文書
         return new(e, e.Current.IsPassword, string.Join('.', e.GetRuntimeId() ?? []), input,
-            type == ControlType.ListItem || type == ControlType.DataItem || type == ControlType.TreeItem);
+            type == ControlType.ListItem || type == ControlType.DataItem || type == ControlType.TreeItem)
+        {
+            IsMultiline = input && type == ControlType.Document || text && type != ControlType.Edit,
+            // 部品を UI Automation に出さないアプリでは、ウィンドウや枠にフォーカスがあるように見える
+            IsUnknown = (type == ControlType.Window || type == ControlType.Pane || type == ControlType.Custom)
+                && !text && !e.TryGetCurrentPattern(ValuePattern.Pattern, out _)
+                && !e.TryGetCurrentPattern(GridItemPattern.Pattern, out _) && !e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out _), // 表のセル
+            IsCached = !Direct.Contains(e.Current.FrameworkId),
+            IsButton = Buttons.Contains(type),
+            IsItem = type == ControlType.ListItem || type == ControlType.TreeItem
+                || type == ControlType.DataItem && !e.TryGetCurrentPattern(ValuePattern.Pattern, out _) && !e.TryGetCurrentPattern(GridItemPattern.Pattern, out _),
+        };
     }
 
     static bool IsReadOnly(AutomationElement e) => e.TryGetCurrentPattern(ValuePattern.Pattern, out var p) && ((ValuePattern)p).Current.IsReadOnly;
+
+    static readonly ControlType[] Buttons = [ControlType.CheckBox, ControlType.RadioButton, ControlType.Button, ControlType.SplitButton, ControlType.MenuItem, ControlType.TabItem];
 
     // 文字を打つ部品ではないが、ブラウザーでは空や URL の値を持つもの
     static readonly ControlType[] NotTyped = [ControlType.CheckBox, ControlType.RadioButton, ControlType.Button, ControlType.SplitButton,
@@ -89,10 +106,34 @@ static class Uia
 /// </summary>
 sealed record FocusedField(AutomationElement Element, bool Password, string Id, bool IsInput, bool IsOption = false)
 {
+    /// <summary>改行を打てる文書や端末か。</summary>
+    public bool IsMultiline { get; init; }
+
+    /// <summary>中の部品が見えず、どの欄に打っているか分からないか。</summary>
+    public bool IsUnknown { get; init; }
+
+    /// <summary>アプリが固まっている間も、古いフォーカスを答えうるか(ブラウザーなど、別のプロセスが控えから答えるもの)。</summary>
+    public bool IsCached { get; init; }
+
+    /// <summary>Space で押す・切り替える部品か。</summary>
+    public bool IsButton { get; init; }
+
+    /// <summary>一覧の項目か(値を持つ表のセルは除く)。</summary>
+    public bool IsItem { get; init; }
+
+    /// <summary>Space・Delete(vk)が、文字の入力ではなく部品の操作になるか。</summary>
+    public bool IsOperatedBy(int vk) => vk == 0x20 ? IsButton : vk == 0x2E && IsItem;
+
+    /// <summary>調べたときの前面のウィンドウ。</summary>
+    public nint Window { get; init; }
+
+    /// <summary>調べたときの欄の値。読んでいなければ null。</summary>
+    public string? Value { get; init; }
+
     /// <summary>別の欄だと分かっているか。</summary>
     public bool Differs(FocusedField other) => Id != "" && other.Id != "" && Id != other.Id;
 
     /// <summary>打った文字を伏せるか。パスワード欄でないと分かったときだけ伏せない。セルは編集欄に変わり、候補の一覧が出る欄は候補の項目に移るので、入力欄から別の入力欄へ移ったときだけ伏せる。</summary>
     public static bool Hides(FocusedField? pressed, FocusedField? now) =>
-        pressed is not { Password: false } || now is not { Password: false } || pressed.IsInput && now.IsInput && pressed.Id != now.Id;
+        pressed is not { Password: false, IsUnknown: false } || now is not { Password: false, IsUnknown: false } || pressed.IsInput && now.IsInput && pressed.Id != now.Id;
 }

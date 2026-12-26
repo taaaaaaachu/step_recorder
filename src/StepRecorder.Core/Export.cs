@@ -30,12 +30,15 @@ public static class Export
         return s.Steps.GroupBy(ScreenOf).Select(g => new Section(g.Key.Name, g.ToList())).ToList();
     }
 
-    public static Screen ScreenOf(Step st) => new(st.Window.ProcessName, st.Window.ClassName, st.ScreenName);
+    public static Screen ScreenOf(Step st) => new(st.Window.ProcessName, WindowInfo.KindOf(st.Window.ClassName), st.ScreenName);
 
     public static IEnumerable<string> LinesOf(Step st) =>
         st.Description.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
 
-    public static string Title(Session s) => $"{s.TargetName} 操作記録 ({s.CreatedAt:yyyy-MM-dd})";
+    public static string Title(Session s) => $"{s.TargetName} 操作記録 ({Date(s, "yyyy-MM-dd")})";
+
+    /// <summary>記録した日時。Windows の暦が和暦でも西暦で書く。</summary>
+    static string Date(Session s, string format) => s.CreatedAt.ToString(format, System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>冒頭に載せるエビデンス情報の表の行。空の項目は載せない。</summary>
     public static IReadOnlyList<(string Label, string Value)> EvidenceRows(Session s)
@@ -46,7 +49,7 @@ public static class Export
         [
             ("対象アプリ", e.AppFile),
             ("バージョン", e.AppVersion),
-            ("記録日時", $"{s.CreatedAt:yyyy-MM-dd HH:mm}"),
+            ("記録日時", Date(s, "yyyy-MM-dd HH:mm")),
             ("PC名", e.MachineName),
             ("OS", e.Os),
             ("画面", screen),
@@ -99,7 +102,7 @@ public static class Export
             <h1>{{H(Title(s))}}</h1>
 
             """);
-        sb.Append("<table class=\"evidence\">\n");
+        sb.Append(EvidenceTable + "\n");
         foreach (var (label, value) in EvidenceRows(s)) sb.Append($"<tr><th>{H(label)}</th><td>{H(value)}</td></tr>\n");
         sb.Append("</table>\n");
         foreach (var (sec, i) in Sections(s, mode).Select((x, i) => (x, i + 1)))
@@ -407,8 +410,40 @@ public static class Export
     /// ファイルにしてもらう(ポスターは mp4 のときだけ。GIF では null)。
     /// </summary>
     public static void ExportForDistribution(Session s, string srcDir, string outDir, GroupMode mode, ClipFormat format,
-        Action<Step, string, string?> makeClip) =>
-        File.WriteAllText(Path.Combine(outDir, HtmlFile), ToHtml(Distribute(s, srcDir, outDir, mode, format, makeClip), mode));
+        Action<Step, string, string?> makeClip)
+    {
+        var again = IsDistribution(outDir);
+        var copy = Distribute(s, srcDir, outDir, mode, format, makeClip);
+        File.WriteAllText(Path.Combine(outDir, HtmlFile), ToHtml(copy, mode));
+        if (again) DeleteUnused(copy, outDir);
+    }
+
+    /// <summary>dir が前に配布用に書き出したフォルダか。index.html を読めなければ例外。</summary>
+    public static bool IsDistribution(string dir)
+    {
+        var html = Path.Combine(dir, HtmlFile);
+        if (IsRecording(dir) || !File.Exists(html)) return false;
+        using var reader = new StreamReader(html);
+        var head = new char[64 * 1024]; // 表は冒頭にある。画像を埋め込んだ大きな HTML のこともあるので、全部は読まない
+        return new string(head, 0, reader.ReadBlock(head)).Contains(EvidenceTable);
+    }
+
+    /// <summary>前の書き出しのうち、今回使わなかった画像・動画を消す(消したステップのものを渡してしまわないように)。書き出しで付ける名前のものに限る。</summary>
+    static void DeleteUnused(Session copy, string outDir)
+    {
+        // GIF にはポスターが無い
+        var used = copy.Steps.SelectMany(st => st.VideoFile is { } video ? video.EndsWith(".gif") ? [video] : new[] { video, st.ImageFile } : [st.ImageFile])
+            .Select(f => Path.GetFullPath(Path.Combine(outDir, f))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var (folder, name) in new[] { ("images", @"^\d{4,}(-\d{17})?\.png$"), ("clips", @"^\d{4,}\.(mp4|gif|png)$") })
+        {
+            var path = Path.GetFullPath(Path.Combine(outDir, folder));
+            if (!Directory.Exists(path)) continue;
+            foreach (var file in Directory.GetFiles(path))
+                if (!used.Contains(file) && System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(file), name)) File.Delete(file);
+        }
+    }
+
+    const string EvidenceTable = "<table class=\"evidence\">";
 
     /// <summary>
     /// 配布用に、画像と動画を data: URI で埋め込んだ HTML 1 ファイル(htmlPath)だけを書き出す。中身は ExportForDistribution と同じ。

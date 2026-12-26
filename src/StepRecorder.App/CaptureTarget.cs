@@ -102,11 +102,20 @@ sealed class AppTarget(Process process) : CaptureTarget
 
     public override WindowInfo Describe(nint window)
     {
-        window = Existing(window);
+        window = Titled(Existing(window));
         return new(Text(window), ClassName(window), name);
     }
 
     public override bool IsSameTarget(CaptureTarget other) => other is AppTarget target && app.IsSameApp(target.app);
+
+    /// <summary>題の無いもの(メニューやドロップダウン)は、その持ち主か、メインウィンドウで代える。</summary>
+    nint Titled(nint window)
+    {
+        var titled = window;
+        while (titled != 0 && Text(titled) == "") titled = GetWindow(titled, GW_OWNER);
+        if (titled == 0) titled = app.MainWindow();
+        return titled == 0 ? window : titled;
+    }
 
     /// <summary>処理するまでに閉じていたら(タブを閉じるクリックなど)、今見えているウィンドウで代える。</summary>
     nint Existing(nint window) => IsWindow(window) ? window : app.MainWindow();

@@ -39,12 +39,13 @@ sealed class AppProcesses
     public nint MainWindow(nint prefer = 0, string? className = null)
     {
         if (IsShown(prefer) && !IsIconic(prefer) && Contains(prefer)) return prefer;
+        var kind = className == null ? null : WindowInfo.KindOf(className);
         var (best, bestRank) = ((nint)0, -1);
         for (var h = GetTopWindow(0); h != 0; h = GetWindow(h, GW_HWNDNEXT))
         {
             if (!IsAppWindow(h) || Text(h) == "") continue;
             if (!GetWindowRect(h, out var r) || r.Width <= 0 || r.Height <= 0 || !Contains(h)) continue; // 大きさの無い窓(隠れた持ち主役)は除く
-            var rank = (ClassName(h) == className ? 4 : 0) + (GetWindow(h, GW_OWNER) == 0 ? 2 : 0) + (IsIconic(h) ? 0 : 1);
+            var rank = (WindowInfo.KindOf(ClassName(h)) == kind ? 4 : 0) + (GetWindow(h, GW_OWNER) == 0 ? 2 : 0) + (IsIconic(h) ? 0 : 1);
             if (rank > bestRank) (best, bestRank) = (h, rank);
         }
         return best;
@@ -57,12 +58,16 @@ sealed class AppProcesses
     public nint Follow(nint current, string className, nint foreground)
     {
         if (foreground != current && IsShown(foreground) && !IsIconic(foreground) && ProcessId(foreground) != ProcessId(current)
-            && ClassName(foreground) == className && Contains(foreground)) return foreground;
+            && IsSameKind(foreground, className) && Contains(foreground)) return foreground;
         var shown = IsShown(current);
         if (shown && !IsIconic(current)) return current;
         var next = MainWindow(className: className);
         return next == 0 || shown && IsIconic(next) ? current : next;
     }
+
+    /// <summary>同じ種類のウィンドウか。WPF ではダイアログも同じ種類に見えるので、持ち主の無いものに限る。</summary>
+    static bool IsSameKind(nint window, string className) =>
+        WindowInfo.KindOf(ClassName(window)) == WindowInfo.KindOf(className) && (!WindowInfo.IsWpf(className) || GetWindow(window, GW_OWNER) == 0);
 
     static bool IsShown(nint window) => window != 0 && IsWindowVisible(window) && !IsCloaked(window);
 

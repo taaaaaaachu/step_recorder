@@ -42,6 +42,34 @@ public sealed class ContinueRecordingTests : IDisposable
 
     static bool IsEditor(string title) => title.StartsWith("step_recorder 編集");
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool PostMessageW(nint hwnd, uint msg, nint w, nint l);
+
+    /// <summary>taskkill などは、隠れている開始画面にも閉じるよう求める。</summary>
+    [DesktopFact]
+    public void 記録中に開始画面が閉じられても_記録は残る()
+    {
+        MakeProfile(root, new Settings
+        {
+            AutoUpdate = false, OutputDir = Path.Combine(root, "records"), DefaultMode = RecordMode.Manual,
+            HotkeyCapture = "Ctrl+Alt+Shift+F13", HotkeyPause = "Ctrl+Alt+Shift+F14", HotkeyStop = "Ctrl+Alt+Shift+F15", HotkeyClip = "Ctrl+Alt+Shift+F16",
+        });
+        sample = Open(SampleExe);
+        app = Open(AppExe, profile: root);
+        var hwnd = app.MainWindowHandle;
+        var main = Window(t => t == "step_recorder");
+        Choose(main.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "Targets")), name => name.StartsWith("SampleTarget"));
+        Press(main, "記録開始");
+        var bar = Window(t => t == "step_recorder 記録中");
+        ((InvokePattern)bar.FindFirst(TreeScope.Descendants, new PropertyCondition(AutomationElement.AutomationIdProperty, "CaptureButton")).GetCurrentPattern(InvokePattern.Pattern)).Invoke();
+        string[] Saved() => Directory.GetFiles(Path.Combine(root, "records"), SessionStore.FileName, SearchOption.AllDirectories);
+        Assert.True(Until(() => Saved().Length == 1), "撮れない");
+
+        PostMessageW(hwnd, 0x10 /*WM_CLOSE*/, 0, 0);
+        Assert.False(Until(() => Saved().Length == 0, 2000), "記録が消えた");
+        Window(IsEditor); // 止めて編集画面で開く
+        Assert.Single(SessionStore.Load(Path.GetDirectoryName(Assert.Single(Saved()))!).Steps);
+    }
+
     [DesktopFact]
     public void 続けて記録で何も撮らずに止めても_記録は消えずに編集画面に戻る()
     {
