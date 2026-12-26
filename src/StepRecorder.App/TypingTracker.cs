@@ -92,11 +92,13 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
     bool Doubtful(FocusedField field, long pressed) =>
         IsLeaving(field, pressed) || !entered && MaybeLeft(field, pressed) && !field.Password && value(field) is { } v && (v == "" || Unchanged(field, v));
 
+    /// <summary>記録した値が日本語入力の Enter のあと空になったか。なっていれば、日本語入力のまま送信している。</summary>
+    bool Sent(FocusedField field, string? v) => confirmed && v == "" && field.Id == lastField?.Id && known.Id == field.Id && known.Value != "";
+
     /// <summary>離れる操作のあと、field にフォーカスがあり、値は v だった。送信や書式で変わった値を覚え直す。Enter で空になったのにまだフォーカスがあれば、送信は済んでいて、離れていない。</summary>
     void Probe(FocusedField field, string? v, bool typed)
     {
-        if (confirmed && v == "" && field.Id == lastField?.Id && known.Id == field.Id && known.Value != "") // 日本語入力のまま送信した
-            (typing, resent, confirmed, known) = (null, field.Id, false, (field.Id, ""));
+        if (Sent(field, v)) (typing, resent, confirmed, known) = (null, field.Id, false, (field.Id, ""));
         if (v == null || !field.IsInput || field.Password || field.Id == "" || field.Id != left.Id && field.Id != alsoLeft) return;
         if (entered && v == "" && known.Id == field.Id && known.Value != "") (left, alsoLeft) = (("", 0), "");
         if (v == "" || !typed && typing == null) known = (field.Id, v); // 打った時点の値は、離れたときに読んだ値より古いことがある
@@ -176,7 +178,11 @@ sealed class TypingTracker(Func<FocusedField, string?> value, Func<FocusedField?
         // 打たずに通り過ぎた欄では、調べ終える前に移っていると field は次の欄になる。直前に見えた部品と違えば、離れたのはそちら
         var id = lastField == null && !origin.IsCached && focus.Id != "" && focus.Window == origin.Window ? focus.Id : origin.Id; // 違うウィンドウなら、あとから開いた
         (left, leftAt, entered, this.quick) = (id != "" ? (id, pressed) : left, pressed, false, quick);
-        if (origin is { IsInput: true, Password: false, Id: not "" } && value(origin) is { } v) known = (origin.Id, v);
+        if (origin is { IsInput: true, Password: false, Id: not "" } && value(origin) is { } v)
+        {
+            if (Sent(origin, v)) resent = origin.Id;
+            known = (origin.Id, v);
+        }
         alsoLeft = field != null && field.Id != origin.Id ? field.Id : "";
         lastField = null;
         (cellEditor, newCell, focus, confirmed, composing) = ("", false, ("", 0), false, false);

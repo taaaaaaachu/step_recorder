@@ -509,6 +509,20 @@ public class TypingTrackerTests
         Assert.False(tracker.Flush()?.NewCell); // 続きは1つにまとめる
     }
 
+    [Fact]
+    public void 遅れて空になってから離れても_次の入力は別になる()
+    {
+        values["ID"] = "こんにちは"; Type(Id, Id, 1);
+        Add(tracker.FlushComposition()); tracker.Confirm(Id, 2, false);
+        Assert.Null(tracker.FlushComposition()); // 送信
+        tracker.Probe(Id with { Value = "こんにちは" }, 3); // まだ空になっていない
+        values["ID"] = "";
+        Assert.Null(tracker.Flush()); tracker.Leave(4); // 一時停止
+        Type(Id with { Value = "" }, Id with { Value = "は" }, Stopwatch.Frequency);
+        values["ID"] = "はい";
+        Assert.Equal(("はい", true), tracker.FlushComposition() is { } t ? (t.Value, t.NewCell) : default);
+    }
+
     [Theory]
     [InlineData(true)] // まだ編集欄が開いていない
     [InlineData(false)] // 処理するときの欄が分からない
