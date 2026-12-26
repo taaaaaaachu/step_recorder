@@ -54,7 +54,7 @@ sealed class VideoRecorder
     volatile bool stopping;
     long stoppedAt; // 止めたときの動画上の時刻(Ticks)。音はここまで書く
     long audioAt; // 音をどこまでエンコーダーに渡したか(Ticks)
-    volatile object origin; // 動画に当たるスクリーン上の範囲(RECT)。録画のスレッドが更新し、ToVideo が読む
+    readonly Trail<RECT> origins; // 動画に当たるスクリーン上の範囲。録画のスレッドが足し、ToVideo が読む
     volatile Exception? error;
     volatile bool leftOpen; // 閉じ終わらない取り込みを待たずに終えた
     readonly TaskCompletionSource<Exception> failure = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -83,7 +83,7 @@ sealed class VideoRecorder
         this.cursor = cursor;
         this.paused = paused;
         var frame = input.Origin();
-        origin = frame;
+        origins = new(frame, 60 * System.Diagnostics.Stopwatch.Frequency);
         (width, height) = (frame.Width & ~1, frame.Height & ~1); // H.264 は縦横とも偶数
         if (width <= 0 || height <= 0) throw new InvalidOperationException("録画するものの大きさが取れない");
         try { audio = AudioRecorder.Start(audioPid, () => clock.IsRunning && error == null && !paused() ? clock.Elapsed : null); }
@@ -122,10 +122,10 @@ sealed class VideoRecorder
     public static VideoRecorder StartMonitor(nint monitor, RECT bounds, string path, bool cursor, Func<bool>? paused = null, int fps = FrameRate.Default) =>
         new(new(() => bounds, () => [(monitor, bounds)], CreateMonitorItem, false), path, cursor, paused ?? (() => false), null, fps);
 
-    /// <summary>スクリーン上の点の、動画上の位置。動画の外なら null。</summary>
-    public PixelPoint? ToVideo(POINT p)
+    /// <summary>stamp(Stopwatch の時刻)の時点でスクリーン上の p にあった点の、動画上の位置。動画の外なら null。</summary>
+    public PixelPoint? ToVideo(POINT p, long stamp)
     {
-        var o = (RECT)origin;
+        var o = origins.At(stamp);
         var (x, y) = (p.X - o.Left, p.Y - o.Top);
         return x >= 0 && y >= 0 && x < width && y < height ? new(x, y) : null;
     }
@@ -137,7 +137,9 @@ sealed class VideoRecorder
         string State() => $"動画 {clock.Elapsed:hh\\:mm\\:ss}、待っているフレーム {frames.Count}、渡した音 {TimeSpan.FromTicks(Interlocked.Read(ref audioAt)):hh\\:mm\\:ss}、エンコード {encoding.Status}";
         SlowWait.Run("画面の取り込みの停止", loop.Join, slow, State, slowAfter);
         if (leftOpen) slow?.Invoke("画面の取り込みを閉じ終わらないので、待たずに終えます");
-        SlowWait.Run("録音の停止", () => audio?.Dispose(), slow, State, slowAfter);
+        try { SlowWait.Run("録音の停止", () => audio?.Dispose(), slow, State, slowAfter); }
+        catch (Exception e) { slow?.Invoke($"録音を止められませんでした: {e}"); } // 映像は書き終える
+        if (audio?.Failure is { } lost) slow?.Invoke($"音の機器が替わったあとの音を録れませんでした: {lost}");
         frames.CompleteAdding();
         SlowWait.Run("mp4 の書き終え", () => Task.WaitAny(encoding), slow, State, slowAfter);
         if (error != null) throw new InvalidOperationException("録画に失敗した", error); // エンコードの失敗(フレームが無い)より、その原因を伝える
@@ -196,7 +198,7 @@ sealed class VideoRecorder
                 if (index >= next)
                 {
                     var at = input.Origin();
-                    origin = at;
+                    origins.Add(System.Diagnostics.Stopwatch.GetTimestamp(), at);
                     // タブの切り替え直後などで、どのウィンドウの絵もまだ届いていなければ前のコマのままにする。白いコマを挟まない
                     if (next == 0 || items.Any(i => sources.TryGetValue(i.Handle, out var s) && s.Ready()))
                     {

@@ -110,6 +110,44 @@ public sealed class VideoViewTests : IDisposable
         });
     }
 
+    [DesktopTheory]
+    [InlineData(false)] // 鳴り始めに画面のスレッドが詰まり、音だけが先に進む
+    [InlineData(true)] // 音を鳴らせない
+    public async Task 音に追いつけなくても_映像が止まらない(bool lost)
+    {
+        var path = await MakeVideo(true);
+        OnSta(() =>
+        {
+            var view = new VideoView();
+            var ended = 0;
+            view.Ended += () => ended++;
+            view.Open(path, TimeSpan.Zero);
+            Assert.True(PumpUntil(() => view.Source != null), "最初のフレームが出ない");
+            view.Play();
+            if (lost) view.LoseSound(view.Sound);
+            else Thread.Sleep(1200);
+            Assert.True(PumpUntil(() => view.Position.TotalSeconds > 0.7, 1500), $"止まったまま: {view.Position}");
+            Assert.Equal(!lost, view.FollowsAudio);
+            Assert.True(PumpUntil(() => ended > 0, 4000), "終わらない");
+            view.Close();
+        });
+    }
+
+    [DesktopFact]
+    public void 音の機器が替わったら_録り直す()
+    {
+        using var audio = AudioRecorder.Start(null, () => null);
+        var before = audio.Current;
+        Assert.NotNull(before);
+        audio.Restart(null);
+        Assert.NotNull(audio.Current);
+        Assert.NotSame(before, audio.Current);
+        Assert.Null(audio.Failure);
+        var now = audio.Current;
+        audio.Restart(before); // もう録り直したものの知らせ
+        Assert.Same(now, audio.Current);
+    }
+
     [DesktopFact]
     public async Task フレームレートを下げると_そのコマで見せる()
     {

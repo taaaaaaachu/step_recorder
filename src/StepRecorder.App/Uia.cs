@@ -52,10 +52,15 @@ static class Uia
                 && !text && !e.TryGetCurrentPattern(ValuePattern.Pattern, out _)
                 && !e.TryGetCurrentPattern(GridItemPattern.Pattern, out _) && !e.TryGetCurrentPattern(SelectionItemPattern.Pattern, out _), // 表のセル
             IsCached = !Direct.Contains(e.Current.FrameworkId),
+            IsButton = Buttons.Contains(type),
+            IsItem = type == ControlType.ListItem || type == ControlType.TreeItem
+                || type == ControlType.DataItem && !e.TryGetCurrentPattern(ValuePattern.Pattern, out _) && !e.TryGetCurrentPattern(GridItemPattern.Pattern, out _),
         };
     }
 
     static bool IsReadOnly(AutomationElement e) => e.TryGetCurrentPattern(ValuePattern.Pattern, out var p) && ((ValuePattern)p).Current.IsReadOnly;
+
+    static readonly ControlType[] Buttons = [ControlType.CheckBox, ControlType.RadioButton, ControlType.Button, ControlType.SplitButton, ControlType.MenuItem, ControlType.TabItem];
 
     // 文字を打つ部品ではないが、ブラウザーでは空や URL の値を持つもの
     static readonly ControlType[] NotTyped = [ControlType.CheckBox, ControlType.RadioButton, ControlType.Button, ControlType.SplitButton,
@@ -109,6 +114,15 @@ sealed record FocusedField(AutomationElement Element, bool Password, string Id, 
 
     /// <summary>アプリが固まっている間も、古いフォーカスを答えうるか(ブラウザーなど、別のプロセスが控えから答えるもの)。</summary>
     public bool IsCached { get; init; }
+
+    /// <summary>Space で押す・切り替える部品か。</summary>
+    public bool IsButton { get; init; }
+
+    /// <summary>一覧の項目か(値を持つ表のセルは除く)。</summary>
+    public bool IsItem { get; init; }
+
+    /// <summary>Space・Delete(vk)が、文字の入力ではなく部品の操作になるか。</summary>
+    public bool IsOperatedBy(int vk) => vk == 0x20 ? IsButton : vk == 0x2E && IsItem;
 
     /// <summary>調べたときの前面のウィンドウ。</summary>
     public nint Window { get; init; }

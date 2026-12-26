@@ -62,6 +62,40 @@ public class WpfPartTests
         Assert.True(find.Result.Window.IsUnknown);
     });
 
+    [DesktopFact]
+    public void ボタンと一覧の項目を_文字を打つ部品と見分ける() => OnSta(() =>
+    {
+        var panel = new StackPanel();
+        panel.Children.Add(new CheckBox { Content = "選ぶ" });
+        panel.Children.Add(new ListBox { Items = { "項目" } });
+        panel.Children.Add(new TextBox());
+        panel.Children.Add(new DataGrid { ItemsSource = new[] { new { 数量 = "1" } }, Height = 80 });
+        var window = new Window { Content = panel, Width = 300, Height = 300, ShowActivated = false };
+        window.Show();
+        var hwnd = new WindowInteropHelper(window).Handle;
+        var frame = new DispatcherFrame();
+        var find = Task.Run(() => new[] { "CheckBox", "ListBoxItem", "TextBox", "DataGridCell" }.Select(name =>
+            Uia.Describe(AutomationElement.FromHandle(hwnd).FindFirst(TreeScope.Subtree, new PropertyCondition(AutomationElement.ClassNameProperty, name)))).Select(f => (f.IsButton, f.IsItem)).ToArray());
+        find.ContinueWith(_ => frame.Continue = false);
+        Dispatcher.PushFrame(frame);
+        window.Close();
+        Assert.Equal([(true, false), (false, true), (false, false), (false, false)], find.Result);
+    });
+
+    [DesktopFact]
+    public void 題の無いメニューなどの画面名は_持ち主のウィンドウにする() => OnSta(() =>
+    {
+        var owner = new Window { Title = "受注入力", Width = 300, Height = 200, ShowActivated = false };
+        owner.Show();
+        var popup = new Window { Title = "", Owner = owner, Width = 100, Height = 100, WindowStyle = WindowStyle.None, ShowActivated = false };
+        popup.Show();
+        var target = new AppTarget(System.Diagnostics.Process.GetCurrentProcess());
+        Assert.Equal("受注入力", target.Describe(new WindowInteropHelper(popup).Handle).Title);
+        popup.Title = "確認";
+        Assert.Equal("確認", target.Describe(new WindowInteropHelper(popup).Handle).Title);
+        owner.Close();
+    });
+
     [DllImport("user32.dll")] static extern bool IsWindowEnabled(nint hwnd);
 
     [DesktopFact]

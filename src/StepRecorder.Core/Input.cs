@@ -35,6 +35,9 @@ public static class KeyClassifier
         return (KeyKind.Typing, "");
     }
 
+    /// <summary>Delete・Space を、文字の入力ではなくキー操作とみなすときの名前。</summary>
+    public static string OperationName(int vk, bool shift) => Combine(KeyName(vk)!, false, false, shift, false);
+
     /// <summary>
     /// ブラウザー・音量・メディアなどの専用のキー(VK_BROWSER_BACK〜VK_LAUNCH_APP2)。キーボードの専用キーのほか、
     /// 多ボタンマウスの 6 個目以降のボタンも、付属のソフトがこれらのキーに置き換えて送ることが多い。文字は打たないのでキー操作として扱う。

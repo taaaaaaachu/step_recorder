@@ -518,6 +518,8 @@ sealed class RecorderEngine
         var ime = ImeOpen(fg);
         var (kind, name) = KeyClassifier.Classify(vk, ctrl, alt, shift, win, ime);
         FocusedField? field, now = null;
+        if (kind == KeyKind.Typing && vk is 0x20 or 0x2E && typing.Current == null && focus?.GetAwaiter().GetResult()?.IsOperatedBy(vk) == true)
+            (kind, name) = (KeyKind.Shortcut, KeyClassifier.OperationName(vk, shift)); // ボタンを押す・一覧の項目を消す
         if (kind == KeyKind.Shortcut)
         {
             var input = Flush(sent: true); // 欄を調べ終えるのを待つ間に、ダイアログごと消えることがあるので先に読む
@@ -595,7 +597,7 @@ sealed class RecorderEngine
     (MouseStroke, VideoRecorder)? RecordMouse(POINT point, MouseAction action, long pressed)
     {
         var recorder = clip?.Recorder ?? full;
-        if (recorder?.ToVideo(point) is not { } p) return null;
+        if (recorder?.ToVideo(point, pressed) is not { } p) return null;
         var list = clip is var (_, step) ? step.Mouse ??= [] : fullVideo!.Mouse ??= [];
         var stroke = new MouseStroke(recorder.TimeAt(pressed), p.X, p.Y, action);
         list.Add(stroke);
@@ -607,7 +609,7 @@ sealed class RecorderEngine
     {
         if (held is not var (stroke, recorder)) return;
         if (up) held = null;
-        if (recorder != (clip?.Recorder ?? full) || recorder.ToVideo(point) is not { } p) return; // 押したときの動画をもう録っていない
+        if (recorder != (clip?.Recorder ?? full) || recorder.ToVideo(point, at) is not { } p) return; // 押したときの動画をもう録っていない
         if (stroke.Drag == null && (up || Math.Abs(p.X - stroke.X) <= DragThreshold && Math.Abs(p.Y - stroke.Y) <= DragThreshold)) return;
         (stroke.Drag ??= []).Add(new MousePoint(recorder.TimeAt(at), p.X, p.Y));
     }

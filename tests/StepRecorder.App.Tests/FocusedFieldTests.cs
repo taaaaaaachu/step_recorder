@@ -25,6 +25,14 @@ public class FocusedFieldTests
     }
 
     [Fact]
+    public void ボタンの上のSpaceと_項目の上のDeleteだけを_操作とみなす()
+    {
+        var button = Field("1", input: false) with { IsButton = true };
+        var item = Field("1", input: false) with { IsItem = true };
+        Assert.Equal([true, false, false, true, false, false], new[] { (button, 0x20), (button, 0x2E), (item, 0x20), (item, 0x2E), (Field("1"), 0x20), (Field("1"), 0x2E) }.Select(x => x.Item1.IsOperatedBy(x.Item2)));
+    }
+
+    [Fact]
     public void 中の部品が見えないアプリでは伏せる()
     {
         var window = Field("1", input: false) with { IsUnknown = true };
