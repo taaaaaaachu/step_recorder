@@ -97,7 +97,16 @@ public sealed class RecorderE2ETests : IDisposable
         Wait(1000); // 起動直後のウィンドウの描画(開くアニメーション)が終わるのを待つ
 
         var without = WindowCapture.Capture(main, cursor: false)!;
-        var with = WindowCapture.Capture(main, cursor: true)!;
+        var with = without;
+        var steady = false;
+        for (var i = 0; i < 5 && !steady; i++) // 撮る間にウィンドウの描画が変わっていれば、撮り直す
+        {
+            if (i > 0) Wait(500);
+            without = WindowCapture.Capture(main, cursor: false)!;
+            with = WindowCapture.Capture(main, cursor: true)!;
+            steady = VideoE2ETests.Bgr24(without.Image).AsSpan().SequenceEqual(VideoE2ETests.Bgr24(WindowCapture.Capture(main, cursor: false)!.Image));
+        }
+        Assert.True(steady, "ウィンドウの描画が落ち着かない");
         if (Environment.GetEnvironmentVariable("STEP_RECORDER_E2E_OUT") is { Length: > 0 } outDir)
             WindowCapture.SavePng(with.Image, Path.Combine(outDir, "cursor.png"));
         Assert.Equal((without.Image.PixelWidth, without.Image.PixelHeight), (with.Image.PixelWidth, with.Image.PixelHeight));
