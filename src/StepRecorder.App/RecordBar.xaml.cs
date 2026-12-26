@@ -418,10 +418,11 @@ public partial class RecordBar : Window, ISessionGuard
         hideTimer.Stop();
         engine.Paused = true; // 進み具合のウィンドウを出す前に録るのをやめる(最後に写り込ませない)
         // 溜まった撮影や動画の書き終えに時間がかかることがあるので、裏で止めて進み具合を出す
-        Hide();
         Progress = new ProgressWindow("記録を終えています", "記録を止めています...", null);
+        Progress.SourceInitialized += (s, _) => Native.ShutdownBlockReasonCreate(new WindowInteropHelper((Window)s!).Handle, "記録を保存しています");
         if (engine.CapturesScreen) Progress.SourceInitialized += (s, _) => ExcludeFromCapture(new WindowInteropHelper((Window)s!).Handle);
         Progress.Show();
+        Hide(); // 見えるウィンドウが無い間は Windows の終了を待ってもらえないので、出してから隠す
         var result = await Task.Run(() =>
         {
             var session = engine.Stop(text => Progress.Report(text));
@@ -454,7 +455,7 @@ public partial class RecordBar : Window, ISessionGuard
     /// <summary>記録を止めて保存し始める。終わるまで待ってもらう。</summary>
     string? ISessionGuard.HoldSession()
     {
-        if (Result != null) return null;
+        if (!started || Result != null) return null;
         Dispatcher.BeginInvoke(() => Stop_Click(this, new()));
         return "記録を保存しています";
     }

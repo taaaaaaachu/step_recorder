@@ -130,6 +130,7 @@ public sealed class RecordBarTests : IDisposable
             }), "知らせが出ない");
             PostMessageW(On(b => new WindowInteropHelper(b).Handle), 0x312 /*WM_HOTKEY*/, 3 /*停止*/, 0);
             Wait(500);
+            Assert.Null(On(b => ((ISessionGuard)b).HoldSession())); // Windows の終了でも、止めるものはまだ無い
             PostMessageW(notice, 0x10 /*WM_CLOSE*/, 0, 0);
             show.GetAwaiter().GetResult();
             Assert.True(On(b => b.IsVisible));
@@ -284,6 +285,12 @@ public sealed class RecordBarTests : IDisposable
         Show(RecordMode.Video);
         Wait(1000);
         Assert.NotNull(On(b => ((ISessionGuard)b).HoldSession()));
+        while (bar!.Result == null) // 見えるウィンドウが無いと、待ってもらえない
+        {
+            var visible = false;
+            EnumWindows((h, _) => { visible |= Native.ProcessId(h) == Environment.ProcessId && Native.IsWindowVisible(h); return !visible; }, 0);
+            Assert.True(visible || bar.Result != null, "見えるウィンドウが無い");
+        }
         Assert.True(thread!.Join(15000), "閉じない");
         Assert.Single(SessionStore.Load(dir).Videos);
         Assert.Null(((ISessionGuard)bar!).HoldSession());
