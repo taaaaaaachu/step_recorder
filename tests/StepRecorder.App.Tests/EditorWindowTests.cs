@@ -65,11 +65,40 @@ public class EditorWindowTests
     [DesktopFact]
     public void 全編の表示から抜けると_ステップの表示に戻る() => InDir(ReturnsFromFullVideo);
 
+    [DesktopFact]
+    public void 動画のステップだけ_サムネイルに再生マークが付く() => InDir(MarksVideoSteps);
+
     [DesktopTheory]
     [InlineData(0)]
     [InlineData(60)]
     [InlineData(-1)]
     public void 壊れた画像があっても開ける(int length) => InDir(dir => OpensWithBrokenImage(dir, length));
+
+    static void MarksVideoSteps(string dir)
+    {
+        var session = Make(dir, 2);
+        session.Steps[1].VideoFile = "clip.mp4";
+        With(dir, session, w =>
+        {
+            var list = El<ListBox>(w, "Steps");
+            FrameworkElement Mark(int i) => Named((DependencyObject)list.ItemContainerGenerator.ContainerFromIndex(i), "PlayMark")!;
+            Assert.False(Mark(0).IsVisible);
+            Assert.True(Mark(1).IsVisible);
+            var thumb = (FrameworkElement)VisualTreeHelper.GetParent(Mark(1));
+            Assert.InRange(Mark(1).TranslatePoint(new(18, 18), thumb).X, thumb.ActualWidth / 2 - 1, thumb.ActualWidth / 2 + 1);
+        });
+    }
+
+    static FrameworkElement? Named(DependencyObject parent, string name)
+    {
+        for (var i = 0; i < VisualTreeHelper.GetChildrenCount(parent); i++)
+        {
+            var child = VisualTreeHelper.GetChild(parent, i);
+            if (child is FrameworkElement e && e.Name == name) return e;
+            if (Named(child, name) is { } found) return found;
+        }
+        return null;
+    }
 
     /// <summary>説明を直した直後に枠を描き始めても取り消されず、選んだ枠も外れない。</summary>
     static void KeepsStateAfterTextEdit(string dir) => With(dir, Make(dir, 3), w =>
