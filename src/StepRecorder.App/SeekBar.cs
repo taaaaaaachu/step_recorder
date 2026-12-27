@@ -15,7 +15,7 @@ public sealed record SeekMarker(double Time, int Number, string Screen, string T
 /// <summary>動画のコマを並べた帯のシークバー。値は秒。使う区間(SelectionStart〜SelectionEnd)は両端をつかんで動かせる。</summary>
 public sealed class SeekBar : Slider
 {
-    const double Inset = 12; // 両端の、時刻に当てない幅。App.xaml のつまみの幅の半分
+    internal const double Inset = 12; // 両端の、時刻に当てない幅。App.xaml のつまみの幅の半分
     const double HandleWidth = 9, SnapDistance = 5, NearDistance = 8;
     internal const double BandTop = 19, BandHeight = 45; // コマの帯。上は現在位置の時刻の場所
 

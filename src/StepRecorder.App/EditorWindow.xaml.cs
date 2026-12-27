@@ -68,6 +68,8 @@ public partial class EditorWindow : Window, ISessionGuard
     public EditorWindow(Session session, string dir, GroupMode mode, bool unsaved = false)
     {
         InitializeComponent();
+        timeZoom = new(TimeSlider, TimeScroller, minVisible: 1, ZoomStep);
+        clipZoom = new(ClipSlider, ClipScroller, minVisible: 0.25, ZoomStep); // 短い動画が多いので、細かく見られるように
         Player.Ended += Player_Ended;
         Player.Failed += Player_Failed;
         // Slider はクリックを自分で処理済みにしてフォーカスを取らないので、処理済みでも受け取ってフォーカスを移す(押したらそのまま ←→ でコマ送り)
@@ -909,64 +911,25 @@ public partial class EditorWindow : Window, ISessionGuard
     {
         TimeLabel.Text = TimeText.Position(SliderTime);
         if (videoView) KeysView.Time = MouseView.Time = SliderTime; // 止まっていても、シークした時刻のものを出す
-        if (!TimeSlider.IsMouseCaptureWithin) ShowPlayhead(); // ドラッグ中に動かすと、つまみがマウスから逃げる
+        if (!TimeSlider.IsMouseCaptureWithin) timeZoom.ShowPlayhead(); // ドラッグ中に動かすと、つまみがマウスから逃げる
         if (sliderQuiet) return;
         ShowVideoView();
         Player.Position = SliderTime;
     }
 
     // ---- タイムラインのズーム ----
-    // シークバー自体の幅を広げて横にスクロールする。倍率 1 で全編が収まる
 
-    const double MinVisibleSeconds = 1; // いちばん拡大したときに見える長さ
-    double timeZoom = 1;
+    readonly TimelineZoom timeZoom, clipZoom;
+    int? clipZoomStep; // clipZoom の倍率を決めたステップの Id
 
-    /// <summary>シークバーの両端の、つまみの中心が届かない幅。</summary>
-    double TrackInset() =>
-        TimeSlider.Template.FindName("PART_Track", TimeSlider) is Track { Thumb: { } thumb } track
-            ? track.TranslatePoint(new Point(), TimeSlider).X + thumb.ActualWidth / 2
-            : 0;
-
-    double PlayheadX() => Geometry.TrackX(TimeSlider.Value / Math.Max(TimeSlider.Maximum, double.Epsilon), TimeSlider.ActualWidth, TrackInset());
-
-    /// <summary>倍率を変える。anchor(見えている範囲での X)の時刻は動かさない。省略時は現在位置、それが見えていなければ中央。</summary>
-    void SetTimeZoom(double z, double? anchor = null)
-    {
-        var (offset, view, oldWidth) = (TimeScroller.HorizontalOffset, TimeScroller.ViewportWidth, TimeSlider.ActualWidth);
-        var head = PlayheadX() - offset;
-        var at = anchor ?? (head >= 0 && head <= view ? head : view / 2);
-        timeZoom = Math.Clamp(z, 1, Math.Max(1, TimeSlider.Maximum / MinVisibleSeconds));
-        ApplyTimeWidth();
-        TimeScroller.UpdateLayout();
-        TimeScroller.ScrollToHorizontalOffset(Geometry.ZoomScroll(offset, at, oldWidth, TimeSlider.ActualWidth, TrackInset()));
-        TimeScroller.UpdateLayout(); // 続けて回されても、動かしたあとの位置から計算する
-    }
-
-    void ApplyTimeWidth() => TimeSlider.Width = timeZoom > 1 ? TimeScroller.ViewportWidth * timeZoom : double.NaN;
-
-    void ShowPlayhead()
-    {
-        if (timeZoom <= 1) return;
-        TimeScroller.ScrollToHorizontalOffset(Geometry.ScrollToShow(TimeScroller.HorizontalOffset, TimeScroller.ViewportWidth, PlayheadX()));
-    }
-
-    void TimeZoomIn_Click(object sender, RoutedEventArgs e) => SetTimeZoom(timeZoom * ZoomStep);
-    void TimeZoomOut_Click(object sender, RoutedEventArgs e) => SetTimeZoom(timeZoom / ZoomStep);
-    void TimeZoomFit_Click(object sender, RoutedEventArgs e) => SetTimeZoom(1);
-    void TimeSlider_DragCompleted(object sender, DragCompletedEventArgs e) => ShowPlayhead();
-
-    void TimeScroller_SizeChanged(object sender, SizeChangedEventArgs e)
-    {
-        if (e.WidthChanged) ApplyTimeWidth();
-    }
-
-    /// <summary>Ctrl+ホイールでマウスの位置の時刻を中心に拡大縮小、ホイールだけなら横にスクロールする。</summary>
-    void TimeScroller_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
-    {
-        e.Handled = true;
-        if (Keyboard.Modifiers == ModifierKeys.Control) SetTimeZoom(timeZoom * Math.Pow(ZoomStep, e.Delta / 120.0), e.GetPosition(TimeScroller).X);
-        else TimeScroller.ScrollToHorizontalOffset(TimeScroller.HorizontalOffset - e.Delta);
-    }
+    void TimeZoomIn_Click(object sender, RoutedEventArgs e) => timeZoom.In();
+    void TimeZoomOut_Click(object sender, RoutedEventArgs e) => timeZoom.Out();
+    void TimeZoomFit_Click(object sender, RoutedEventArgs e) => timeZoom.Fit();
+    void TimeSlider_DragCompleted(object sender, DragCompletedEventArgs e) => timeZoom.ShowPlayhead();
+    void ClipZoomIn_Click(object sender, RoutedEventArgs e) => clipZoom.In();
+    void ClipZoomOut_Click(object sender, RoutedEventArgs e) => clipZoom.Out();
+    void ClipZoomFit_Click(object sender, RoutedEventArgs e) => clipZoom.Fit();
+    void ClipSlider_DragCompleted(object sender, DragCompletedEventArgs e) => clipZoom.ShowPlayhead();
 
     void FullPlay_Click(object sender, RoutedEventArgs e)
     {
@@ -1065,7 +1028,7 @@ public partial class EditorWindow : Window, ISessionGuard
     {
         ClipPanel.Visibility = s?.VideoFile == null ? Visibility.Collapsed : Visibility.Visible;
         if (s?.VideoFile == null) return;
-        var tools = new UIElement[] { ClipSlider, ClipTools, ClipTimeLabel };
+        var tools = new UIElement[] { ClipScroller, ClipTools, ClipZoomTools };
         int width, height;
         try { (clipDuration, width, height) = VideoClips.Info(FullPath(s.VideoFile)); }
         catch (Exception) // 消された・壊れた動画。再生しようとしたときに知らせる
@@ -1078,6 +1041,8 @@ public partial class EditorWindow : Window, ISessionGuard
         ClipSlider.Minimum = 0; // 前のステップの範囲が残っていても、次の Maximum が丸められないように
         ClipSlider.Maximum = (IsFromFull(s) ? s.CutEnd ?? s.VideoEnd ?? clipDuration : clipDuration).TotalSeconds;
         ClipSlider.Minimum = IsFromFull(s) ? (s.CutStart ?? s.VideoStart ?? TimeSpan.Zero).TotalSeconds : 0;
+        if (clipZoomStep != s.Id) clipZoom.Fit(); // 区間を変えただけなら、拡大したまま
+        clipZoomStep = s.Id;
         ClipSlider.SetVideo(FullPath(s.VideoFile), width, height);
         ClipSlider.MinRange = OneFrame.TotalSeconds;
         var mouse = session.FullVideo(s.VideoFile) is { } from ? from.Mouse : s.Mouse;
@@ -1111,6 +1076,7 @@ public partial class EditorWindow : Window, ISessionGuard
     void ClipSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         ClipTimeLabel.Text = TimeText.Position(ClipTime);
+        if (!ClipSlider.IsMouseCaptureWithin) clipZoom.ShowPlayhead();
         if (clipQuiet || Current is not { VideoFile: not null } s) return;
         LeaveVideoView(); // 全編の表示と同じ Player を使う
         if (clipPlaying) StopClip(); // 再生中に動かしたら止めて、動かした所を出す

@@ -280,6 +280,52 @@ public class EditorWindowTests
     });
 
     [DesktopFact]
+    public void 動画のステップのタイムラインを拡大縮小できる() => InDir(dir =>
+    {
+        var session = Make(dir, 2);
+        Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, "video.mp4"), 640, 480, Enumerable.Range(0, 150).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 15.0))))).GetAwaiter().GetResult();
+        session.Videos.Add(new() { File = "video.mp4" });
+        foreach (var (s, a, b) in new[] { (session.Steps[0], 4.0, 8.0), (session.Steps[1], 1.0, 3.0) }) // 0 秒から始まらない区間
+            (s.VideoFile, s.VideoStart, s.VideoEnd, s.CutStart, s.CutEnd) = ("video.mp4", TimeSpan.FromSeconds(a), TimeSpan.FromSeconds(b), TimeSpan.FromSeconds(a), TimeSpan.FromSeconds(b));
+        With(dir, session, w =>
+        {
+            var (bar, scroller, all, list) = (El<SeekBar>(w, "ClipSlider"), El<ScrollViewer>(w, "ClipScroller"), El<SeekBar>(w, "TimeSlider"), El<ListBox>(w, "Steps"));
+            void Press(string name) { Buttons(w).First(b => System.Windows.Automation.AutomationProperties.GetName(b) == name).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); Pump(); }
+            double Scale() => bar.ActualWidth / scroller.ViewportWidth;
+            double Seen() => bar.X(bar.Value) - scroller.HorizontalOffset;
+
+            Assert.Equal(1, Scale(), 2);
+            bar.Value = 6;
+            Pump();
+            var (seen, other) = (Seen(), all.ActualWidth);
+            Press("動画ステップのタイムラインを拡大");
+            Press("動画ステップのタイムラインを拡大");
+            Assert.InRange(Scale(), 1.5, 1.6); // 1.25 倍を 2 回
+            Assert.InRange(Seen(), seen - 2, seen + 2); // 現在位置は動かない
+            Assert.Equal(other, all.ActualWidth); // 全編の方は変わらない
+            for (var i = 0; i < 20; i++) Press("動画ステップのタイムラインを拡大");
+            Assert.Equal(16, Scale(), 1); // 4 秒のうち 0.25 秒分まで
+            bar.Value = 7.9;
+            Pump();
+            Assert.InRange(Seen(), 0, scroller.ViewportWidth);
+            Press("動画ステップのタイムラインを縮小");
+            Assert.Equal(12.8, Scale(), 1);
+
+            bar.Value = 5;
+            Buttons(w).First(b => b.Content as string == "開始位置").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Pump();
+            Assert.Equal(12.8, Scale(), 1); // 区間を変えても拡大したまま
+            Assert.InRange(Seen(), 0, scroller.ViewportWidth);
+            list.SelectedIndex = 1;
+            Pump();
+            Assert.Equal(1, Scale(), 2); // 別のステップでは元に戻る
+            Press("動画ステップのタイムラインを拡大");
+            Press("動画ステップのタイムライン全体");
+            Assert.Equal(1, Scale(), 2);
+        });
+    });
+
+    [DesktopFact]
     public void 動画のステップの再生ボタンは_開始位置の左にある() => InDir(dir =>
     {
         var session = Make(dir, 2);
