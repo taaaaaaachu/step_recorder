@@ -196,13 +196,11 @@
                         </StackPanel>
                         <WrapPanel>
                             <Button x:Name="PlayButton" Content="▶ 再生" Click="Play_Click"/>
-                            <!-- 動画を読めないときは隠す -->
-                            <WrapPanel x:Name="ClipTools">
-                                <Button Content="開始位置" Click="ClipStart_Click"/>
-                                <Button Content="終了位置" Click="ClipEnd_Click"/>
-                                <Button Content="分割" Margin="14,0,6,0" Click="ClipSplit_Click"/>
-                                <TextBlock x:Name="ClipRangeLabel" VerticalAlignment="Center" Foreground="#555"/>
-                            </WrapPanel>
+                            <!-- 再生のほかは、動画を読めないときは隠す(ShowClipBar) -->
+                            <Button x:Name="ClipStartButton" Content="開始位置" Click="ClipStart_Click"/>
+                            <Button x:Name="ClipEndButton" Content="終了位置" Click="ClipEnd_Click"/>
+                            <Button x:Name="ClipSplitButton" Content="分割" Margin="14,0,6,0" Click="ClipSplit_Click"/>
+                            <TextBlock x:Name="ClipRangeLabel" VerticalAlignment="Center" Foreground="#555"/>
                         </WrapPanel>
                     </DockPanel>
                 </StackPanel>

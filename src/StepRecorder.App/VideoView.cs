@@ -105,10 +105,13 @@ sealed class VideoView : Image
     /// <summary>
     /// at のフレームを出して止まった状態で開く。開き終える前に再生・シークしてよい。
     /// end を渡すとそこで再生を終える。speed は再生の速さ。fps を渡すと、そのフレームレートのコマで見せる(動画より下げたときの見え方)。
+    /// keepFrame なら、最初のフレームが出るまで今の絵を残す(一瞬消えてちらつかないように)。
     /// </summary>
-    public void Open(string path, TimeSpan at, TimeSpan? end = null, double speed = 1, int? fps = null)
+    public void Open(string path, TimeSpan at, TimeSpan? end = null, double speed = 1, int? fps = null, bool keepFrame = false)
     {
+        var last = Source;
         Close();
+        if (keepFrame) Source = last;
         origin = openedAt = at;
         frameRate = fps;
         stopAt = end;

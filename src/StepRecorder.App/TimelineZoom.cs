@@ -19,7 +19,13 @@ sealed class TimelineZoom
     public TimelineZoom(SeekBar bar, ScrollViewer scroller, double minVisible, double step)
     {
         (this.bar, this.scroller, this.minVisible, this.step) = (bar, scroller, minVisible, step);
-        scroller.SizeChanged += (_, e) => { if (e.WidthChanged) ApplyWidth(); };
+        bar.Follow(scroller);
+        scroller.ScrollChanged += (_, e) =>
+        {
+            if (e.ViewportWidthChange == 0 || Scale <= 1) return;
+            ApplyWidth();
+            bar.Dispatcher.BeginInvoke(ShowPlayhead); // 幅が決まってから
+        };
         scroller.PreviewMouseWheel += Wheel;
     }
 
@@ -31,13 +37,21 @@ sealed class TimelineZoom
     public void Out() => Set(Scale / step);
     public void Fit() => Set(1);
 
+    double Max => Math.Max(1, (bar.Maximum - bar.Minimum) / minVisible);
+
+    /// <summary>短い動画に替わって、倍率が上限を超えていたら収める。</summary>
+    public void Limit()
+    {
+        if (Scale > Max) Set(Max);
+    }
+
     /// <summary>倍率を変える。anchor(見えている範囲での X)の時刻は動かさない。省略時は現在位置、それが見えていなければ中央。</summary>
     public void Set(double scale, double? anchor = null)
     {
         var (offset, view, oldWidth) = (scroller.HorizontalOffset, scroller.ViewportWidth, bar.ActualWidth);
         var head = PlayheadX - offset;
         var at = anchor ?? (head >= 0 && head <= view ? head : view / 2);
-        Scale = Math.Clamp(scale, 1, Math.Max(1, (bar.Maximum - bar.Minimum) / minVisible));
+        Scale = Math.Clamp(scale, 1, Max);
         ApplyWidth();
         scroller.UpdateLayout();
         scroller.ScrollToHorizontalOffset(Geometry.ZoomScroll(offset, at, oldWidth, bar.ActualWidth, SeekBar.Inset));

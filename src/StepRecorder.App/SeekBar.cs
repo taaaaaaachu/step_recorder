@@ -60,8 +60,6 @@ public sealed class SeekBar : Slider
             AllowsTransparency = true, IsHitTestVisible = false, Placement = PlacementMode.Relative, PlacementTarget = this,
             Child = new Border { Background = Fill(Color.FromArgb(0xF0, 0x1F, 0x29, 0x37)), CornerRadius = new(6), Padding = new(6, 5, 6, 5), Child = text },
         };
-        Loaded += (_, _) => Follow(FindScroller());
-        Unloaded += (_, _) => Follow(null);
         IsVisibleChanged += (_, _) => { if (!IsVisible) HideBubble(); };
     }
 
@@ -118,21 +116,12 @@ public sealed class SeekBar : Slider
         return (Math.Max(0, left - 4), Math.Min(ActualWidth, left + scroller.ViewportWidth + 4));
     }
 
-    ScrollViewer? FindScroller()
+    /// <summary>このシークバーを載せて横にスクロールするもの。見えている範囲だけを描くのに使う。</summary>
+    internal void Follow(ScrollViewer s)
     {
-        for (var p = VisualTreeHelper.GetParent(this); p != null; p = VisualTreeHelper.GetParent(p))
-            if (p is ScrollViewer s) return s;
-        return null;
-    }
-
-    void Follow(ScrollViewer? s)
-    {
-        if (scroller != null) scroller.ScrollChanged -= Scrolled;
         scroller = s;
-        if (scroller != null) scroller.ScrollChanged += Scrolled;
+        s.ScrollChanged += (_, _) => InvalidateVisual();
     }
-
-    void Scrolled(object sender, ScrollChangedEventArgs e) => InvalidateVisual();
 
     // ---- マウス ----
 
@@ -245,7 +234,7 @@ public sealed class SeekBar : Slider
 
     TimeSpan BubbleFrameTime()
     {
-        var q = Math.Max(0.1, SecondsPerPixel * 2); // 少し動かすたびに取り出し直さない
+        var q = Math.Max(Math.Clamp(SecondsPerPixel * 20, 1.0 / 60, 0.1), SecondsPerPixel * 2); // 少し動かすたびに取り出し直さない
         return TimeSpan.FromSeconds(Math.Round(TimeAt(hover ?? 0) / q) * q);
     }
 
