@@ -637,13 +637,9 @@ public partial class EditorWindow : Window, ISessionGuard
     /// <summary>動画のステップの再生を、その場で止める。</summary>
     void PauseClip()
     {
-        if (!clipPlaying || Current is not { VideoFile: { } video } s) return;
+        if (!clipPlaying || Current is not { VideoFile: not null } s) return;
         SyncSliders();
-        clipPlaying = false;
-        clipSeeking = clipPlaced = true;
-        PlayButton.Content = "▶ 再生";
-        Player.Open(FullPath(video), ClipTime, keepFrame: true); // 区間の外やコマ落としの無いコマも見られるように開き直す
-        ShowClipOverlays(s);
+        SeekClip(s);
     }
 
     /// <summary>動画のステップを表示欄に出していれば、キーとマウスを今の設定とトリミングで重ねる。</summary>
@@ -802,6 +798,7 @@ public partial class EditorWindow : Window, ISessionGuard
 
     void Player_Failed(string message)
     {
+        fullPlaying = false; // Player はもう閉じていて、位置は 0 になっている
         if (videoView) SetFullPlaying(false);
         else StopClip();
         MessageBox.Show(this, $"動画を表示できませんでした: {message}", "step_recorder", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -852,6 +849,7 @@ public partial class EditorWindow : Window, ISessionGuard
     void ShowVideoView()
     {
         if (videoView) return;
+        if (clipPlaying) { SyncSliders(); clipPlaced = true; } // 戻ったら続きから再生する
         StopClip();
         videoView = true;
         Picture.Visibility = Overlay.Visibility = SpeedBox.Visibility = FpsBox.Visibility = Visibility.Collapsed;
@@ -1112,17 +1110,18 @@ public partial class EditorWindow : Window, ISessionGuard
         if (!ClipSlider.IsMouseCaptureWithin) clipZoom.ShowPlayhead();
         if (clipQuiet || Current is not { VideoFile: not null } s) return;
         LeaveVideoView(); // 全編の表示と同じ Player を使う
-        if (clipPlaying) StopClip(); // 再生中に動かしたら止めて、動かした所を出す
         SeekClip(s);
     }
 
-    /// <summary>表示欄に、シークバーの位置のフレームを出す。</summary>
+    /// <summary>表示欄に、シークバーの位置のフレームを出す。再生中なら止める。</summary>
     void SeekClip(Step s)
     {
         clipPlaced = true;
         if (!clipSeeking)
         {
-            Player.Open(FullPath(s.VideoFile!), ClipTime);
+            clipPlaying = false;
+            PlayButton.Content = "▶ 再生";
+            Player.Open(FullPath(s.VideoFile!), ClipTime, keepFrame: true); // 再生用は区間の終わりとフレームレートが決まっているので、開き直す
             Player.Visibility = Visibility.Visible;
             clipSeeking = true;
             ShowClipOverlays(s);

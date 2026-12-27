@@ -375,6 +375,16 @@ public class EditorWindowTests
             Assert.Empty(marks.Marks);
 
             Press("▶ 再生");
+            all.Value = 6; // 再生中に全編へ移っても、続きから
+            Pump();
+            var left = clip.Value;
+            Press("▶ 再生");
+            Assert.InRange(clip.Value, left, 7.9);
+            clip.Value = 6; // 再生中に動かしたら、止めてそこを出す
+            Pump();
+            Assert.Equal((false, true, 6.0), (Field("clipPlaying").GetValue(w), Field("clipSeeking").GetValue(w), clip.Value));
+
+            Press("▶ 再生");
             Press("終了位置"); // 再生中に区間を変えたら止める
             Assert.Equal(false, Field("clipPlaying").GetValue(w));
             Assert.Equal(clip.SelectionEnd, step.VideoEnd!.Value.TotalSeconds, 3);
