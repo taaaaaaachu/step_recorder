@@ -222,6 +222,86 @@ public class EditorWindowTests
     }
 
     [DesktopFact]
+    public void スペースと左右キーは_最後に触ったシークバーに効く() => InDir(dir =>
+    {
+        var session = Make(dir, 2);
+        Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, "video.mp4"), 640, 480, Enumerable.Range(0, 150).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 15.0))))).GetAwaiter().GetResult();
+        session.Videos.Add(new() { File = "video.mp4" });
+        var step = session.Steps[1];
+        (step.VideoFile, step.VideoStart, step.VideoEnd, step.CutStart, step.CutEnd) = ("video.mp4", TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(8));
+        With(dir, session, w =>
+        {
+            var (all, clip, list) = (El<SeekBar>(w, "TimeSlider"), El<SeekBar>(w, "ClipSlider"), El<ListBox>(w, "Steps"));
+            bool Is(string name) => (bool)Field(name).GetValue(w)!;
+            bool Key(System.Windows.Input.Key key)
+            {
+                var e = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(w)!, 0, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                w.RaiseEvent(e);
+                Pump();
+                return e.Handled;
+            }
+            void Press(string text) { Buttons(w).First(b => b.Content as string == text).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); Pump(); }
+
+            list.SelectedIndex = 1;
+            Pump();
+            Assert.False(Key(System.Windows.Input.Key.Space)); // まだ触っていない
+            Assert.Equal((false, false), (Is("clipPlaying"), Is("fullPlaying")));
+
+            w.Touch(clip);
+            clip.Value = 4;
+            var before = all.Value;
+            Assert.True(Key(System.Windows.Input.Key.Right));
+            Assert.Equal((61 / 15.0, before), (Math.Round(clip.Value * 15) / 15, all.Value));
+            Key(System.Windows.Input.Key.Space); // 見ている所から
+            Assert.Equal((true, false), (Is("clipPlaying"), Is("fullPlaying")));
+            Pump(500);
+            Key(System.Windows.Input.Key.Space); // その場で止まる
+            Assert.Equal((false, true), (Is("clipPlaying"), Is("clipSeeking")));
+            Assert.InRange(clip.Value, 4.1, 7);
+            var stopped = clip.Value;
+            Key(System.Windows.Input.Key.Left);
+            Assert.InRange(clip.Value, stopped - 0.14, stopped - 0.001);
+
+            Press("区間の開始"); // 全編の側のボタンを押したら、全編に効く
+            Key(System.Windows.Input.Key.Space);
+            Assert.Equal((false, true), (Is("clipPlaying"), Is("fullPlaying")));
+            Key(System.Windows.Input.Key.Right);
+            Assert.False(Is("fullPlaying"));
+
+            w.Touch(clip);
+            Press("開始位置"); // 区間を変えて一覧を作り直しても、動画のステップに効いたまま
+            Key(System.Windows.Input.Key.Space);
+            Assert.Equal((true, false), (Is("clipPlaying"), Is("fullPlaying")));
+            list.SelectedIndex = 0; // 動画でないステップなら、全編に効く
+            Pump();
+            Key(System.Windows.Input.Key.Space);
+            Assert.Equal((false, true), (Is("clipPlaying"), Is("fullPlaying")));
+        });
+    });
+
+    [DesktopFact]
+    public void 動画のステップの再生ボタンは_開始位置の左にある() => InDir(dir =>
+    {
+        var session = Make(dir, 2);
+        Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, "clip.mp4"), 640, 480, Enumerable.Range(0, 30).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 15.0))))).GetAwaiter().GetResult();
+        (session.Steps[0].VideoFile, session.Steps[1].VideoFile) = ("clip.mp4", "missing.mp4");
+        With(dir, session, w =>
+        {
+            var play = El<Button>(w, "PlayButton");
+            var start = Buttons(w).First(b => b.Content as string == "開始位置");
+            var at = play.TranslatePoint(new(play.ActualWidth, 0), start);
+            Assert.InRange(at.X, -20, 0);
+            Assert.InRange(at.Y, -1, 1);
+            El<ListBox>(w, "Steps").SelectedIndex = 1; // 動画が無くても再生ボタンは残し、押したときに知らせる
+            Pump();
+            Assert.Equal((true, false, false), (play.IsVisible, start.IsVisible, El<SeekBar>(w, "ClipSlider").IsVisible));
+            El<ListBox>(w, "Steps").SelectedIndex = 0;
+            Pump();
+            Assert.Equal((true, true), (start.IsVisible, El<SeekBar>(w, "ClipSlider").IsVisible));
+        });
+    });
+
+    [DesktopFact]
     public void 長い全編から短い全編のステップへ移っても_ステップの画像を出す() => InDir(dir =>
     {
         var session = Make(dir, 2);

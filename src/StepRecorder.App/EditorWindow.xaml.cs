@@ -71,8 +71,10 @@ public partial class EditorWindow : Window, ISessionGuard
         Player.Ended += Player_Ended;
         Player.Failed += Player_Failed;
         // Slider はクリックを自分で処理済みにしてフォーカスを取らないので、処理済みでも受け取ってフォーカスを移す(押したらそのまま ←→ でコマ送り)
-        TimeSlider.AddHandler(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler((_, _) => TimeSlider.Focus()), handledEventsToo: true);
-        ClipSlider.AddHandler(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler((_, _) => ClipSlider.Focus()), handledEventsToo: true);
+        TimeSlider.AddHandler(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler((_, _) => Touch(TimeSlider)), handledEventsToo: true);
+        ClipSlider.AddHandler(PreviewMouseLeftButtonDownEvent, new MouseButtonEventHandler((_, _) => Touch(ClipSlider)), handledEventsToo: true);
+        TimeSlider.GotKeyboardFocus += (_, _) => touched = TimeSlider;
+        ClipSlider.GotKeyboardFocus += (_, _) => touched = ClipSlider;
         this.session = session;
         this.dir = dir;
         dirty = unsaved;
@@ -239,7 +241,7 @@ public partial class EditorWindow : Window, ISessionGuard
     /// <summary>表示欄の大きさと、動画のボタン・チェックをステップに合わせる。</summary>
     void ShowStage(Step? s)
     {
-        PlayButton.Visibility = SpeedBox.Visibility = FpsBox.Visibility = KeysBox.Visibility = MouseBox.Visibility = AudioBox.Visibility = s?.VideoFile != null ? Visibility.Visible : Visibility.Collapsed;
+        SpeedBox.Visibility = FpsBox.Visibility = KeysBox.Visibility = MouseBox.Visibility = AudioBox.Visibility = s?.VideoFile != null ? Visibility.Visible : Visibility.Collapsed;
         if (s?.VideoFile != null) ShowOverlayBoxes(s);
         // 画像は撮影時のピクセル寸法で置き、ズームは拡大縮小の変換だけで行う。座標はそのまま画像内のピクセル
         if (s != null) SetStageSize(s.ImageWidth, s.ImageHeight);
@@ -545,6 +547,50 @@ public partial class EditorWindow : Window, ISessionGuard
             Move(e.SystemKey == Key.Up ? -1 : 1);
             e.Handled = true;
         }
+        if (Keyboard.Modifiers == ModifierKeys.None && TimelineKey(e)) e.Handled = true;
+    }
+
+    // ---- タイムラインのキー操作 ----
+
+    SeekBar? touched; // 最後に触ったシークバー。Space と ←→ はこれに効く
+
+    /// <summary>bar か、その下のボタンを触った。ボタンを押したあとの Space でまた押さないよう、フォーカスもシークバーへ移す。</summary>
+    internal void Touch(SeekBar bar)
+    {
+        touched = bar;
+        bar.Focus();
+    }
+
+    void TimelinePanel_Click(object sender, RoutedEventArgs e) => TouchByButton(TimeSlider);
+    void ClipPanel_Click(object sender, RoutedEventArgs e) => TouchByButton(ClipSlider);
+
+    /// <summary>キーで押したときは、続けて Tab で移れるようフォーカスを動かさない。</summary>
+    void TouchByButton(SeekBar bar)
+    {
+        if (InputManager.Current.MostRecentInputDevice is KeyboardDevice) touched = bar;
+        else Touch(bar);
+    }
+
+    /// <summary>Space は再生・停止、←→ は 1 コマずつ動かす。シークバーに触っていないか、キーを使う部品の上なら何もせず false。</summary>
+    bool TimelineKey(KeyEventArgs e)
+    {
+        var key = e.Key == Key.ImeProcessed ? e.ImeProcessedKey : e.Key; // 日本語入力が ON のままでも効くように
+        if (key is not (Key.Space or Key.Left or Key.Right) || touched == null) return false;
+        if (Keyboard.FocusedElement is ComboBox or ComboBoxItem or MenuItem or ToggleButton or GridSplitter) return false;
+        if (key == Key.Space && Keyboard.FocusedElement is ButtonBase) return false;
+        var clip = touched == ClipSlider && ClipSlider.IsVisible;
+        if (!clip && full == null) return false;
+        if (key == Key.Space)
+        {
+            if (e.IsRepeat) return true;
+            if (clip) Play_Click(this, new());
+            else FullPlay_Click(this, new());
+            return true;
+        }
+        var (bar, fps) = clip ? (ClipSlider, ClipFps) : (TimeSlider, RecordedFps(full!.File) ?? FrameRate.Default);
+        if (!clip) SetFullPlaying(false);
+        bar.Value = Geometry.StepFrame(bar.Value, key == Key.Right ? 1 : -1, fps, bar.Maximum);
+        return true;
     }
 
     // ---- 動画 ----
@@ -564,14 +610,23 @@ public partial class EditorWindow : Window, ISessionGuard
         Stage.Height = Picture.Height = Overlay.Height = height;
     }
 
-    /// <summary>動画のステップを、区間だけ再生する(ポスターの上に重ねる)。もう一度押すと止める。</summary>
+    /// <summary>動画のステップを、区間だけ再生する(ポスターの上に重ねる)。シークバーで区間の中を見ていれば、そこから。もう一度押すと、その場で止める。</summary>
     void Play_Click(object sender, RoutedEventArgs e)
     {
-        if (clipPlaying) { StopClip(); return; }
         if (Current is not { VideoFile: { } video } s) return;
+        if (clipPlaying)
+        {
+            var at = Player.Position;
+            StopClip();
+            MoveClipSlider(at);
+            SeekClip(s);
+            return;
+        }
         if (videoView) ShowStep(s); // 全編を見ていたら、そのステップの表示に戻してから
+        var start = s.VideoStart ?? TimeSpan.Zero;
+        if (clipSeeking && ClipTime > start && ClipTime < (s.VideoEnd ?? clipDuration) - OneFrame) start = ClipTime;
         clipSeeking = false; // シークバーで開いていたものは開き直す
-        Player.Open(FullPath(video), s.VideoStart ?? TimeSpan.Zero, s.VideoEnd, s.Speed, RecordedFps(video) is { } recorded ? s.FpsFor(recorded) : null);
+        Player.Open(FullPath(video), start, s.VideoEnd, s.Speed, RecordedFps(video) is { } recorded ? s.FpsFor(recorded) : null);
         Player.Muted = s.HideAudio;
         Player.Visibility = Visibility.Visible;
         Player.Play();
@@ -736,7 +791,7 @@ public partial class EditorWindow : Window, ISessionGuard
     void OnPlayTick()
     {
         if (fullPlaying) MoveSlider(Player.Position);
-        if (clipPlaying && ClipPanel.IsVisible) MoveClipSlider(Player.Position);
+        if (clipPlaying && ClipSlider.IsVisible) MoveClipSlider(Player.Position);
         if (KeysLayer.IsVisible) KeysView.Time = MouseView.Time = Player.Position;
     }
 
@@ -773,7 +828,7 @@ public partial class EditorWindow : Window, ISessionGuard
         if (videoView) return;
         StopClip();
         videoView = true;
-        Picture.Visibility = Overlay.Visibility = PlayButton.Visibility = SpeedBox.Visibility = FpsBox.Visibility = Visibility.Collapsed;
+        Picture.Visibility = Overlay.Visibility = SpeedBox.Visibility = FpsBox.Visibility = Visibility.Collapsed;
         SetStageSize(fullSize.Width, fullSize.Height);
         Player.Open(FullPath(full!.File), SliderTime); // 開くだけ。シークバーの位置で止まっている
         Player.Visibility = Visibility.Visible;
@@ -858,15 +913,6 @@ public partial class EditorWindow : Window, ISessionGuard
         if (sliderQuiet) return;
         ShowVideoView();
         Player.Position = SliderTime;
-    }
-
-    /// <summary>シークバーの ←→ は 1 コマずつ動かす(Slider の既定は SmallChange 秒)。再生中なら止める。</summary>
-    void TimeSlider_PreviewKeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key is not (Key.Left or Key.Right) || Keyboard.Modifiers != ModifierKeys.None) return;
-        e.Handled = true;
-        SetFullPlaying(false);
-        TimeSlider.Value = Geometry.StepFrame(TimeSlider.Value, e.Key == Key.Right ? 1 : -1, RecordedFps(full!.File) ?? FrameRate.Default, TimeSlider.Maximum);
     }
 
     // ---- タイムラインのズーム ----
@@ -1017,12 +1063,17 @@ public partial class EditorWindow : Window, ISessionGuard
 
     void ShowClipBar(Step? s)
     {
-        ClipPanel.Visibility = Visibility.Collapsed;
+        ClipPanel.Visibility = s?.VideoFile == null ? Visibility.Collapsed : Visibility.Visible;
         if (s?.VideoFile == null) return;
+        var tools = new UIElement[] { ClipSlider, ClipTools, ClipTimeLabel };
         int width, height;
         try { (clipDuration, width, height) = VideoClips.Info(FullPath(s.VideoFile)); }
-        catch (Exception) { return; } // 消された・壊れた動画。再生しようとしたときに知らせる
-        ClipPanel.Visibility = Visibility.Visible;
+        catch (Exception) // 消された・壊れた動画。再生しようとしたときに知らせる
+        {
+            foreach (var t in tools) t.Visibility = Visibility.Collapsed;
+            return;
+        }
+        foreach (var t in tools) t.Visibility = Visibility.Visible;
         clipQuiet = true; // Maximum を変えると値が丸められて ValueChanged が来る。MoveClipSlider で戻す
         ClipSlider.Minimum = 0; // 前のステップの範囲が残っていても、次の Maximum が丸められないように
         ClipSlider.Maximum = (IsFromFull(s) ? s.CutEnd ?? s.VideoEnd ?? clipDuration : clipDuration).TotalSeconds;
@@ -1060,25 +1111,24 @@ public partial class EditorWindow : Window, ISessionGuard
     void ClipSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         ClipTimeLabel.Text = TimeText.Position(ClipTime);
-        if (clipQuiet || Current is not { VideoFile: { } video } s) return;
+        if (clipQuiet || Current is not { VideoFile: not null } s) return;
         LeaveVideoView(); // 全編の表示と同じ Player を使う
         if (clipPlaying) StopClip(); // 再生中に動かしたら止めて、動かした所を出す
+        SeekClip(s);
+    }
+
+    /// <summary>表示欄に、シークバーの位置のフレームを出す。</summary>
+    void SeekClip(Step s)
+    {
         if (!clipSeeking)
         {
-            Player.Open(FullPath(video), ClipTime);
+            Player.Open(FullPath(s.VideoFile!), ClipTime);
             Player.Visibility = Visibility.Visible;
             clipSeeking = true;
             ShowOverlays(KeyOverlay.StrokesFor(session, s), MouseOverlay.StrokesFor(session, s), s.Crop);
         }
         else Player.Position = ClipTime;
         KeysView.Time = MouseView.Time = ClipTime;
-    }
-
-    void ClipSlider_PreviewKeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key is not (Key.Left or Key.Right) || Keyboard.Modifiers != ModifierKeys.None) return;
-        e.Handled = true;
-        ClipSlider.Value = Geometry.StepFrame(ClipSlider.Value, e.Key == Key.Right ? 1 : -1, ClipFps, ClipSlider.Maximum);
     }
 
     void ClipStart_Click(object sender, RoutedEventArgs e) => SetClipRange(ClipTime, null);
