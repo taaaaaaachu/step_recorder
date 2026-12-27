@@ -9,10 +9,14 @@ public static class ShellWindow
         "Progman", "WorkerW", // デスクトップ
         "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "TaskListThumbnailWnd", // タスクバー
         "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland", // 隠れたアイコンの一覧
-        "XamlExplorerHostIslandWindow", "MultitaskingViewFrame", "ForegroundStaging", // タスクビュー・Alt+Tab
+        "XamlExplorerHostIslandWindow", "XamlExplorerHostIslandWindow_WASDK", "MultitaskingViewFrame", "ForegroundStaging", // タスクビュー・Alt+Tab
+        "Shell_InputSwitchTopLevelWindow", "Shell_InputSwitchDismissOverlay", "LauncherTipWnd", // 入力の切り替え・Win+X
     };
 
     public static bool IsHost(string exePath) => Path.GetFileName(exePath).Equals("explorer.exe", StringComparison.OrdinalIgnoreCase);
 
     public static bool Is(string className) => Classes.Contains(className);
+
+    /// <summary>フォルダーのウィンドウか。</summary>
+    public static bool IsFolder(string className) => className == "CabinetWClass";
 }

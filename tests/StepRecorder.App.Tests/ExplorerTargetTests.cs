@@ -29,12 +29,12 @@ public sealed class ExplorerTargetTests : IDisposable
         return found;
     }
 
-    /// <summary>もともと開いていたフォルダーには触らず、新しくできたウィンドウだけを使う。</summary>
+    /// <summary>このテストのフォルダーを開いた、新しいウィンドウだけを使う(利用者のフォルダーには触らない)。</summary>
     void OpenFolder()
     {
         var before = Folders();
         using (Process.Start("explorer.exe", $"/n,\"{dir}\"")) { }
-        Assert.True(Until(() => (folder = Folders().Except(before).FirstOrDefault()) != 0 && AppProcesses.IsListable(folder), 10000), "フォルダーが開かない");
+        Assert.True(Until(() => (folder = Folders().Except(before).FirstOrDefault(h => Native.Text(h).Contains(Path.GetFileName(dir)))) != 0 && AppProcesses.IsListable(folder), 10000), "フォルダーが開かない");
     }
 
     [DesktopFact]
@@ -52,17 +52,43 @@ public sealed class ExplorerTargetTests : IDisposable
         Assert.True(target.OwnsKey(folder));
         foreach (var name in new[] { "Shell_TrayWnd", "Progman" })
         {
-            var shell = FindWindow(name, null);
+            var shell = Native.FindWindow(name, null);
             Assert.NotEqual(0, shell);
             Assert.False(target.OwnsClick(shell, default), name);
             Assert.False(target.OwnsKey(shell), name);
             Assert.False(AppProcesses.IsListable(shell), name);
+        }
+        // タスクバーとデスクトップが持つ、ツールチップなどの隠れた窓も相手にしない
+        foreach (var thread in new[] { "Shell_TrayWnd", "Progman" }.Select(name => Native.GetWindowThreadProcessId(Native.FindWindow(name, null), out _)))
+        {
+            var parts = new List<nint>();
+            EnumThreadWindows(thread, (h, _) => { if (Native.ClassName(h) == "tooltips_class32") parts.Add(h); return true; }, 0);
+            Assert.NotEmpty(parts);
+            Assert.All(parts, h => Assert.False(target.OwnsClick(h, default)));
         }
         var captured = WindowCapture.AppWindows(folder, new AppProcesses(pid)).Select(w => Native.ClassName(w.Hwnd)).ToList();
         Assert.Contains("CabinetWClass", captured);
         Assert.DoesNotContain("Shell_TrayWnd", captured);
         Assert.DoesNotContain("Progman", captured);
         Assert.NotEqual("", target.CollectEvidence().Screen);
+    }
+
+    [DesktopFact]
+    public void 録画には音を入れない()
+    {
+        OpenFolder();
+        var target = new AppTarget(Process.GetProcessById((int)Native.ProcessId(folder)), folder);
+        var path = Path.Combine(Path.GetTempPath(), Path.GetFileName(dir) + ".mp4");
+        try
+        {
+            var rec = target.StartVideo(folder, path, false, () => false, StepRecorder.Core.FrameRate.Default);
+            Wait(1000);
+            rec.Stop();
+            Assert.Null(rec.AudioFailure); // 失敗ではない
+            Assert.True(rec.HasVideo);
+            Assert.False(VideoClips.HasAudio(path));
+        }
+        finally { File.Delete(path); }
     }
 
     [DesktopFact]
@@ -74,7 +100,7 @@ public sealed class ExplorerTargetTests : IDisposable
         finally { Close(app); }
     }
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern nint FindWindow(string? className, string? title);
+    [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint thread, Native.EnumWindowsProc proc, nint l);
     [DllImport("user32.dll")] static extern bool PostMessage(nint hwnd, uint msg, nint w, nint l);
     [DllImport("user32.dll")] static extern bool IsWindow(nint hwnd);
 }
