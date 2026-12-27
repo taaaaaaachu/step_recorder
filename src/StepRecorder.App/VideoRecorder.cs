@@ -74,8 +74,8 @@ sealed class VideoRecorder
     /// <summary>音を録れなかった理由。録れていれば null。</summary>
     public Exception? AudioFailure { get; }
 
-    /// <summary>audioPid はそのプロセスの木の音を録る。null なら PC 全体の音。fps はフレームレート。</summary>
-    VideoRecorder(Input input, string path, bool cursor, Func<bool> paused, uint? audioPid, int fps)
+    /// <summary>audioPid はそのプロセスの木の音を録る。null なら PC 全体の音。sound が false なら音は録らない。fps はフレームレート。</summary>
+    VideoRecorder(Input input, string path, bool cursor, Func<bool> paused, uint? audioPid, int fps, bool sound = true)
     {
         this.input = input;
         this.fps = fps;
@@ -86,7 +86,7 @@ sealed class VideoRecorder
         origins = new(frame, 60 * System.Diagnostics.Stopwatch.Frequency);
         (width, height) = (frame.Width & ~1, frame.Height & ~1); // H.264 は縦横とも偶数
         if (width <= 0 || height <= 0) throw new InvalidOperationException("録画するものの大きさが取れない");
-        try { audio = AudioRecorder.Start(audioPid, () => clock.IsRunning && error == null && !paused() ? clock.Elapsed : null); }
+        try { if (sound) audio = AudioRecorder.Start(audioPid, () => clock.IsRunning && error == null && !paused() ? clock.Elapsed : null); }
         catch (Exception e) { AudioFailure = e; } // 古い Windows・音の出る機器が無いなど。映像は録る
         encoding = Task.Run(() => Encode(path, width, height, frames.GetConsumingEnumerable(), audio == null ? null : AudioChunks(audio), fps, spare.Add));
         encoding.ContinueWith(t => failure.TrySetResult(t.Exception!.GetBaseException()), TaskContinuationOptions.OnlyOnFaulted);
@@ -115,7 +115,8 @@ sealed class VideoRecorder
             if (IsWindow(current)) origin = FrameBounds(current); // 閉じられて代わりも無ければ、最後の位置のまま
             return origin;
         }
-        return new(new(Origin, Items, CreateWindowItem, true), path, cursor, paused ?? (() => false), ProcessId(main), fps);
+        return new(new(Origin, Items, CreateWindowItem, true), path, cursor, paused ?? (() => false), ProcessId(main), fps,
+            sound: !app.IsExplorer); // Explorer の子プロセスには、そこから起動したほかのアプリも入る
     }
 
     /// <summary>モニターに見えているものを丸ごと path に録画し始める。paused は Start と同じ。</summary>

@@ -126,10 +126,12 @@ public partial class MainWindow : Window
     {
         var monitors = Monitors.All().Select(m => new TargetItem(new MonitorTarget(m), m.Label));
         var self = Environment.ProcessId;
+        var windows = AppProcesses.ListedWindows();
         var apps = Process.GetProcesses()
-            .Where(p => p.Id != self && p.MainWindowTitle != "" && AppProcesses.IsAppWindow(p.MainWindowHandle))
-            .OrderBy(p => p.ProcessName, StringComparer.OrdinalIgnoreCase)
-            .Select(p => new TargetItem(new AppTarget(p), $"{p.ProcessName} — {p.MainWindowTitle}"));
+            .Where(p => p.Id != self && windows.ContainsKey((uint)p.Id))
+            .Select(p => (Process: p, Window: AppProcesses.IsListable(p.MainWindowHandle) ? p.MainWindowHandle : windows[(uint)p.Id])) // Explorer などは MainWindowHandle が隠れた窓になる
+            .OrderBy(a => a.Process.ProcessName, StringComparer.OrdinalIgnoreCase)
+            .Select(a => new TargetItem(new AppTarget(a.Process, a.Window), $"{a.Process.ProcessName} — {Native.Text(a.Window)}"));
         var items = monitors.Concat(apps).ToList();
         var selected = Targets.SelectedItem as TargetItem;
         refreshing = true;

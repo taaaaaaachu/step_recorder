@@ -164,7 +164,7 @@ public class RecordingTests
             {
                 Settings.Load(path, out var unreadable);
                 Assert.True(unreadable);
-                _ = Task.Run(() => { Thread.Sleep(150); locked.Dispose(); });
+                new Thread(() => { Thread.Sleep(150); locked.Dispose(); }).Start(); // スレッドプールは混むと始まりが遅れる
                 Assert.Equal(@"D:\記録", Settings.Load(path, out unreadable).OutputDir); // すぐ外れるロックなら待つ
                 Assert.False(unreadable);
             }

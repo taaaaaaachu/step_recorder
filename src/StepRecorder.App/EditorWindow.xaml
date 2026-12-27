@@ -44,12 +44,22 @@
                     <DataTemplate>
                         <DockPanel Margin="2,4">
                             <!-- 幅は一覧の幅に合わせる(Steps_SizeChanged) -->
-                            <Image DockPanel.Dock="Left" Source="{Binding Thumb}" Width="{DynamicResource ThumbWidth}" Margin="0,0,8,0" VerticalAlignment="Top"/>
+                            <Grid DockPanel.Dock="Left" Margin="0,0,8,0" VerticalAlignment="Top">
+                                <Image Source="{Binding Thumb}" Width="{DynamicResource ThumbWidth}"/>
+                                <!-- 動画のステップの目印 -->
+                                <Grid x:Name="PlayMark" Width="36" Height="36" HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False">
+                                    <Ellipse Fill="#B3000000" Stroke="White" StrokeThickness="2"/>
+                                    <Path Data="M 0,0 L 13,8 L 0,16 Z" Fill="White" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="4,0,0,0"/>
+                                </Grid>
+                            </Grid>
                             <StackPanel>
                                 <TextBlock Text="{Binding Header}" FontWeight="Bold" TextTrimming="CharacterEllipsis"/>
                                 <TextBlock Text="{Binding Summary}" Foreground="#555" TextWrapping="Wrap" MaxHeight="54" TextTrimming="CharacterEllipsis"/>
                             </StackPanel>
                         </DockPanel>
+                        <DataTemplate.Triggers>
+                            <DataTrigger Binding="{Binding Step.VideoFile}" Value="{x:Null}"><Setter TargetName="PlayMark" Property="Visibility" Value="Collapsed"/></DataTrigger>
+                        </DataTemplate.Triggers>
                     </DataTemplate>
                 </ListBox.ItemTemplate>
             </ListBox>

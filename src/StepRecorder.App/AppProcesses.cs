@@ -12,15 +12,28 @@ sealed class AppProcesses
 {
     readonly uint pid;
     readonly string? path; // null なら pid だけで見る
+    readonly bool shell; // Explorer。タスクバーとデスクトップは除く
 
     public AppProcesses(uint pid)
     {
         this.pid = pid;
         if (ProcessPath(pid) is { } exe && !SharedHost.Is(exe)) path = exe;
+        shell = path != null && ShellWindow.IsHost(path);
     }
 
     /// <summary>同じアプリのウィンドウか。フックのスレッドからも呼ぶ。</summary>
-    public bool Contains(nint window) => ContainsProcess(ProcessId(window));
+    public bool Contains(nint window) => ContainsProcess(ProcessId(window)) && !(shell && IsShellPart(window));
+
+    /// <summary>Explorer か。スタートなどから起動したアプリの親でもある。</summary>
+    public bool IsExplorer => shell;
+
+    /// <summary>タスクバー・デスクトップか、そこから出たメニューなど。持ち主をたどれないものは、フォルダーと別のスレッドにあることで見分ける。</summary>
+    static bool IsShellPart(nint window)
+    {
+        if (ShellWindow.Is(ClassName(window)) || ShellWindow.Is(ClassName(GetAncestor(window, GA_ROOTOWNER)))) return true;
+        var thread = GetWindowThreadProcessId(window, out _);
+        return thread != 0 && (thread == GetWindowThreadProcessId(GetShellWindow(), out _) || thread == GetWindowThreadProcessId(FindWindow("Shell_TrayWnd", null), out _));
+    }
 
     bool ContainsProcess(uint other)
     {
@@ -38,18 +51,37 @@ sealed class AppProcesses
     /// </summary>
     public nint MainWindow(nint prefer = 0, string? className = null)
     {
-        if (IsShown(prefer) && !IsIconic(prefer) && Contains(prefer)) return prefer;
+        bool IsMain(nint h) => !shell || ShellWindow.IsFolder(ClassName(h)); // Explorer では、コピーの進行状況などを相手にしない
+        if (IsShown(prefer) && !IsIconic(prefer) && Contains(prefer) && IsMain(prefer)) return prefer;
         var kind = className == null ? null : WindowInfo.KindOf(className);
         var (best, bestRank) = ((nint)0, -1);
         for (var h = GetTopWindow(0); h != 0; h = GetWindow(h, GW_HWNDNEXT))
         {
             if (!IsAppWindow(h) || Text(h) == "") continue;
-            if (!GetWindowRect(h, out var r) || r.Width <= 0 || r.Height <= 0 || !Contains(h)) continue; // 大きさの無い窓(隠れた持ち主役)は除く
+            if (!GetWindowRect(h, out var r) || r.Width <= 0 || r.Height <= 0 || !Contains(h) || !IsMain(h)) continue; // 大きさの無い窓(隠れた持ち主役)は除く
             var rank = (WindowInfo.KindOf(ClassName(h)) == kind ? 4 : 0) + (GetWindow(h, GW_OWNER) == 0 ? 2 : 0) + (IsIconic(h) ? 0 : 1);
             if (rank > bestRank) (best, bestRank) = (h, rank);
         }
         return best;
     }
+
+    /// <summary>対象の一覧に出すウィンドウを pid ごとに 1 つ。持ち主の無いものを優先して、手前のもの。</summary>
+    public static Dictionary<uint, nint> ListedWindows()
+    {
+        var found = new Dictionary<uint, nint>();
+        for (var h = GetTopWindow(0); h != 0; h = GetWindow(h, GW_HWNDNEXT))
+        {
+            if (!IsListable(h)) continue;
+            var pid = ProcessId(h);
+            if (!found.TryGetValue(pid, out var other) || GetWindow(other, GW_OWNER) != 0 && GetWindow(h, GW_OWNER) == 0) found[pid] = h;
+        }
+        return found;
+    }
+
+    /// <summary>対象の一覧に出せるウィンドウか。題と大きさがあり、Explorer ならフォルダーのもの。</summary>
+    public static bool IsListable(nint window) => IsAppWindow(window) && Text(window) != ""
+        && GetWindowRect(window, out var r) && r.Width > 0 && r.Height > 0
+        && (ShellWindow.IsFolder(ClassName(window)) || ProcessPath(ProcessId(window)) is not { } exe || !ShellWindow.IsHost(exe));
 
     /// <summary>
     /// 録画の基準にするウィンドウ。current が隠れた・閉じた(タブの切り替え)ら見えているものへ、
