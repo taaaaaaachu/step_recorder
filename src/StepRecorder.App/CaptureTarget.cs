@@ -53,11 +53,11 @@ abstract class CaptureTarget
 /// アプリ。同じ exe のプロセスはまとめて 1 つのアプリとみなす(AppProcesses)。
 /// そのウィンドウだけを撮るので、他のアプリや常駐バーは写らない。
 /// </summary>
-sealed class AppTarget(Process process) : CaptureTarget
+sealed class AppTarget(Process process, nint window = 0) : CaptureTarget
 {
     readonly AppProcesses app = new((uint)process.Id);
     readonly string name = process.ProcessName;
-    readonly nint listed = process.MainWindowHandle; // 一覧に出したときのウィンドウ。もう隠れていることがある
+    readonly nint listed = window != 0 ? window : process.MainWindowHandle; // 一覧に出したときのウィンドウ。もう隠れていることがある
 
     public override string Name => name;
 
@@ -75,11 +75,11 @@ sealed class AppTarget(Process process) : CaptureTarget
             if (InitialWindow is var window && window != 0)
             {
                 using var current = Process.GetProcessById((int)ProcessId(window));
-                return EvidenceCollector.Collect(current);
+                return EvidenceCollector.Collect(current, window);
             }
         }
         catch (ArgumentException) { } // 取る間に終了した
-        return EvidenceCollector.Collect(process);
+        return EvidenceCollector.Collect(process, listed);
     }
 
     public override bool OwnsClick(nint window, POINT point) => app.Contains(window);

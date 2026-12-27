@@ -30,7 +30,8 @@ static class EvidenceCollector
     /// <summary>製品バージョン。無ければファイルバージョン(項目が無いと空文字のことがある)。</summary>
     internal static string VersionOf(FileVersionInfo v) => string.IsNullOrWhiteSpace(v.ProductVersion) ? v.FileVersion ?? "" : v.ProductVersion;
 
-    public static EvidenceInfo Collect(Process target)
+    /// <summary>画面の情報は、hwnd があるモニターのもの。</summary>
+    public static EvidenceInfo Collect(Process target, nint hwnd)
     {
         var e = Common();
         try
@@ -43,7 +44,6 @@ static class EvidenceCollector
         }
         catch (Exception ex) when (ex is Win32Exception or InvalidOperationException) { } // 管理者権限で動くアプリなどは読めない
 
-        var hwnd = target.MainWindowHandle;
         var info = new MONITORINFO { cbSize = Marshal.SizeOf<MONITORINFO>() };
         var monitor = hwnd != 0 ? MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) : 0;
         if (monitor != 0 && GetMonitorInfo(monitor, ref info))
