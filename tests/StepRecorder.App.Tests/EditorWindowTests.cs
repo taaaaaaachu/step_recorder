@@ -222,6 +222,201 @@ public class EditorWindowTests
     }
 
     [DesktopFact]
+    public void スペースと左右キーは_最後に触ったシークバーに効く() => InDir(dir =>
+    {
+        var session = Make(dir, 2);
+        Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, "video.mp4"), 640, 480, Enumerable.Range(0, 150).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 15.0))))).GetAwaiter().GetResult();
+        session.Videos.Add(new() { File = "video.mp4" });
+        var step = session.Steps[1];
+        (step.VideoFile, step.VideoStart, step.VideoEnd, step.CutStart, step.CutEnd) = ("video.mp4", TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(8));
+        With(dir, session, w =>
+        {
+            var (all, clip, list) = (El<SeekBar>(w, "TimeSlider"), El<SeekBar>(w, "ClipSlider"), El<ListBox>(w, "Steps"));
+            bool Is(string name) => (bool)Field(name).GetValue(w)!;
+            bool Key(System.Windows.Input.Key key)
+            {
+                var e = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(w)!, 0, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent };
+                w.RaiseEvent(e);
+                Pump();
+                return e.Handled;
+            }
+            void Press(string text) { Buttons(w).First(b => b.Content as string == text).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); Pump(); }
+
+            list.SelectedIndex = 1;
+            Pump();
+            Assert.False(Key(System.Windows.Input.Key.Space)); // まだ触っていない
+            Assert.Equal((false, false), (Is("clipPlaying"), Is("fullPlaying")));
+
+            w.Touch(clip);
+            clip.Value = 4;
+            var before = all.Value;
+            Assert.True(Key(System.Windows.Input.Key.Right));
+            Assert.Equal((61 / 15.0, before), (Math.Round(clip.Value * 15) / 15, all.Value));
+            Key(System.Windows.Input.Key.Space); // 見ている所から
+            Assert.Equal((true, false), (Is("clipPlaying"), Is("fullPlaying")));
+            for (var i = 0; i < 50 && clip.Value < 4.3; i++) Pump(100);
+            Key(System.Windows.Input.Key.Space); // その場で止まる
+            Assert.Equal((false, true), (Is("clipPlaying"), Is("clipSeeking")));
+            Assert.InRange(clip.Value, 4.3, 7.9);
+            var stopped = clip.Value;
+            Key(System.Windows.Input.Key.Left);
+            Assert.InRange(clip.Value, stopped - 0.14, stopped - 0.001);
+
+            Press("区間の開始"); // 全編の側のボタンを押したら、全編に効く
+            Key(System.Windows.Input.Key.Space);
+            Assert.Equal((false, true), (Is("clipPlaying"), Is("fullPlaying")));
+            Key(System.Windows.Input.Key.Right);
+            Assert.False(Is("fullPlaying"));
+
+            w.Touch(clip);
+            Press("開始位置"); // 区間を変えて一覧を作り直しても、動画のステップに効いたまま
+            Key(System.Windows.Input.Key.Space);
+            Assert.Equal((true, false), (Is("clipPlaying"), Is("fullPlaying")));
+            list.SelectedIndex = 0; // 動画でないステップなら、全編に効く
+            Pump();
+            Key(System.Windows.Input.Key.Space);
+            Assert.Equal((false, true), (Is("clipPlaying"), Is("fullPlaying")));
+        });
+    });
+
+    [DesktopFact]
+    public void 動画のステップのタイムラインを拡大縮小できる() => InDir(dir =>
+    {
+        var session = Make(dir, 3);
+        Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, "video.mp4"), 640, 480, Enumerable.Range(0, 150).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 15.0))))).GetAwaiter().GetResult();
+        session.Videos.Add(new() { File = "video.mp4" });
+        foreach (var (s, a, b) in new[] { (session.Steps[0], 4.0, 8.0), (session.Steps[1], 1.0, 3.0) }) // 0 秒から始まらない区間
+            (s.VideoFile, s.VideoStart, s.VideoEnd, s.CutStart, s.CutEnd) = ("video.mp4", TimeSpan.FromSeconds(a), TimeSpan.FromSeconds(b), TimeSpan.FromSeconds(a), TimeSpan.FromSeconds(b));
+        With(dir, session, w =>
+        {
+            var (bar, scroller, all, list) = (El<SeekBar>(w, "ClipSlider"), El<ScrollViewer>(w, "ClipScroller"), El<SeekBar>(w, "TimeSlider"), El<ListBox>(w, "Steps"));
+            void Press(string name) { Buttons(w).First(b => System.Windows.Automation.AutomationProperties.GetName(b) == name).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); Pump(); }
+            double Scale() => bar.ActualWidth / scroller.ViewportWidth;
+            double Seen() => bar.X(bar.Value) - scroller.HorizontalOffset;
+
+            Assert.Equal(1, Scale(), 2);
+            bar.Value = 6;
+            Pump();
+            var (seen, other) = (Seen(), all.ActualWidth);
+            Press("動画ステップのタイムラインを拡大");
+            Press("動画ステップのタイムラインを拡大");
+            Assert.InRange(Scale(), 1.5, 1.6); // 1.25 倍を 2 回
+            Assert.InRange(Seen(), seen - 2, seen + 2); // 現在位置は動かない
+            Assert.Equal(other, all.ActualWidth); // 全編の方は変わらない
+            for (var i = 0; i < 20; i++) Press("動画ステップのタイムラインを拡大");
+            Assert.Equal(16, Scale(), 1); // 4 秒のうち 0.25 秒分まで
+            bar.Value = 7.9;
+            Pump();
+            Assert.InRange(Seen(), 0, scroller.ViewportWidth);
+            Press("動画ステップのタイムラインを縮小");
+            Assert.Equal(12.8, Scale(), 1);
+
+            bar.Value = 5;
+            Buttons(w).First(b => b.Content as string == "開始位置").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Pump();
+            Assert.Equal(12.8, Scale(), 1); // 区間を変えても拡大したまま
+            Assert.InRange(Seen(), 0, scroller.ViewportWidth);
+            list.SelectedIndex = 1;
+            Pump();
+            Assert.Equal(1, Scale(), 2); // 別のステップでは元に戻る
+            Press("動画ステップのタイムラインを拡大");
+            list.SelectedIndex = 2; // 動画でないステップを挟んでも
+            Pump();
+            list.SelectedIndex = 1;
+            Pump();
+            Assert.Equal(1, Scale(), 2);
+            w.Width += 100; // 幅を変えても倍率は同じ
+            Press("動画ステップのタイムラインを拡大");
+            w.Width -= 100;
+            Pump();
+            Assert.Equal(1.25, Scale(), 2);
+            Press("動画ステップのタイムラインを拡大");
+            Press("動画ステップのタイムライン全体");
+            Assert.Equal(1, Scale(), 2);
+        });
+    });
+
+    [DesktopFact]
+    public void 全編を見たあとも_動画のステップは見ていた所から再生し_止めたあとの切り替えも表示に出る() => InDir(dir =>
+    {
+        var session = Make(dir, 2);
+        foreach (var file in new[] { "video.mp4", "video-2.mp4" })
+        {
+            Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, file), 640, 480, Enumerable.Range(0, 150).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 15.0))))).GetAwaiter().GetResult();
+            session.Videos.Add(new() { File = file, Mouse = [new(TimeSpan.FromSeconds(4), 5, 5, StepRecorder.Core.MouseAction.Left)] });
+        }
+        var step = session.Steps[1]; // 最初に選ばれるのは動画でないステップ
+        (step.VideoFile, step.VideoStart, step.VideoEnd, step.VideoTime, step.TimelineVideo) = ("video.mp4", TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(8), TimeSpan.FromSeconds(2), "video.mp4");
+        With(dir, session, w =>
+        {
+            var (all, clip, videos) = (El<SeekBar>(w, "TimeSlider"), El<SeekBar>(w, "ClipSlider"), El<ComboBox>(w, "FullVideoBox"));
+            void Press(string text) { Buttons(w).First(b => b.Content as string == text).RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent)); Pump(); }
+            El<ListBox>(w, "Steps").SelectedIndex = 1;
+            Pump();
+            Assert.Same(El<ScrollViewer>(w, "ClipScroller"), typeof(SeekBar).GetField("scroller", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(clip));
+
+            var toggle = Descendants(videos).OfType<System.Windows.Controls.Primitives.ToggleButton>().First();
+            toggle.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+            Assert.Null(Field("touched").GetValue(w)); // ドロップダウンを開いても、フォーカスを取らない
+
+            clip.Value = 5;
+            Pump();
+            videos.SelectedIndex = 1;
+            all.Value = 7;
+            Press("区間の開始");
+            Press("▶ 再生");
+            Assert.InRange(clip.Value, 5, 7.9);
+            Assert.Equal((1, 7.0, "0:07.0 〜 ?"), (videos.SelectedIndex, all.Value, El<TextBlock>(w, "RangeLabel").Text));
+
+            Press("■ 停止");
+            var marks = El<MouseOverlayView>(w, "MouseView");
+            Assert.Single(marks.Marks);
+            El<CheckBox>(w, "MouseBox").IsChecked = false;
+            Assert.Empty(marks.Marks);
+
+            Press("▶ 再生");
+            all.Value = 6; // 再生中に全編へ移っても、続きから
+            Pump();
+            var left = clip.Value;
+            Press("▶ 再生");
+            Assert.InRange(clip.Value, left, 7.9);
+            clip.Value = 6; // 再生中に動かしたら、止めてそこを出す
+            Pump();
+            Assert.Equal((false, true, 6.0), (Field("clipPlaying").GetValue(w), Field("clipSeeking").GetValue(w), clip.Value));
+
+            Press("▶ 再生");
+            Press("終了位置"); // 再生中に区間を変えたら止める
+            Assert.Equal(false, Field("clipPlaying").GetValue(w));
+            Assert.Equal(clip.SelectionEnd, step.VideoEnd!.Value.TotalSeconds, 3);
+        });
+    });
+
+    static IEnumerable<DependencyObject> Descendants(DependencyObject parent) =>
+        Enumerable.Range(0, VisualTreeHelper.GetChildrenCount(parent)).Select(i => VisualTreeHelper.GetChild(parent, i)).SelectMany(c => Descendants(c).Prepend(c));
+
+    [DesktopFact]
+    public void 動画のステップの再生ボタンは_開始位置の左にある() => InDir(dir =>
+    {
+        var session = Make(dir, 2);
+        Task.Run(() => VideoRecorder.Encode(Path.Combine(dir, "clip.mp4"), 640, 480, Enumerable.Range(0, 30).Select(i => (Nv12.FromBgra(new byte[640 * 480 * 4], 640, 480), TimeSpan.FromSeconds(i / 15.0))))).GetAwaiter().GetResult();
+        (session.Steps[0].VideoFile, session.Steps[1].VideoFile) = ("clip.mp4", "missing.mp4");
+        With(dir, session, w =>
+        {
+            var play = El<Button>(w, "PlayButton");
+            var start = Buttons(w).First(b => b.Content as string == "開始位置");
+            var at = play.TranslatePoint(new(play.ActualWidth, 0), start);
+            Assert.InRange(at.X, -20, 0);
+            Assert.InRange(at.Y, -1, 1);
+            El<ListBox>(w, "Steps").SelectedIndex = 1; // 動画が無くても再生ボタンは残し、押したときに知らせる
+            Pump();
+            Assert.Equal((true, false, false), (play.IsVisible, start.IsVisible, El<SeekBar>(w, "ClipSlider").IsVisible));
+            El<ListBox>(w, "Steps").SelectedIndex = 0;
+            Pump();
+            Assert.Equal((true, true), (start.IsVisible, El<SeekBar>(w, "ClipSlider").IsVisible));
+        });
+    });
+
+    [DesktopFact]
     public void 長い全編から短い全編のステップへ移っても_ステップの画像を出す() => InDir(dir =>
     {
         var session = Make(dir, 2);

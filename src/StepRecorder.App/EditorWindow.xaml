@@ -131,7 +131,6 @@
                 <RadioButton x:Name="ToolCrop" Content="トリミング"/>
                 <Button Content="選択した枠を削除" Click="DeleteHighlight_Click" ToolTip="選択した枠を削除 (Delete)"/>
                 <Button Content="トリミング解除" Click="ClearCrop_Click"/>
-                <Button x:Name="PlayButton" Content="▶ 再生" Click="Play_Click" Visibility="Collapsed"/>
                 <ComboBox x:Name="SpeedBox" MinWidth="110" Margin="0,0,6,0" VerticalAlignment="Center" Visibility="Collapsed" SelectionChanged="Speed_SelectionChanged"
                           AutomationProperties.Name="再生の速さ"/>
                 <ComboBox x:Name="FpsBox" MinWidth="90" Margin="0,0,6,0" VerticalAlignment="Center" Visibility="Collapsed" SelectionChanged="Fps_SelectionChanged"
@@ -149,18 +148,17 @@
             </WrapPanel>
 
             <!-- 録画モードの全編のシークバーと操作。動画はメインの表示欄に出す。好きな時刻のフレームや区間をステップとして足す -->
-            <Border x:Name="TimelinePanel" DockPanel.Dock="Bottom" Margin="0,6,0,0" BorderBrush="#ccc" BorderThickness="1" Padding="6" Visibility="Collapsed">
+            <Border x:Name="TimelinePanel" ButtonBase.Click="TimelinePanel_Click" DockPanel.Dock="Bottom" Margin="0,6,0,0" BorderBrush="#ccc" BorderThickness="1" Padding="6" Visibility="Collapsed">
                 <StackPanel>
                     <!-- シークバーは左右いっぱい。スクロールバーは常に出す(拡大したときに高さが変わると、押しているボタンが動いてしまう) -->
-                    <ScrollViewer x:Name="TimeScroller" HorizontalScrollBarVisibility="Visible" VerticalScrollBarVisibility="Disabled" Focusable="False"
-                                  SizeChanged="TimeScroller_SizeChanged" PreviewMouseWheel="TimeScroller_PreviewMouseWheel">
+                    <ScrollViewer x:Name="TimeScroller" HorizontalScrollBarVisibility="Visible" VerticalScrollBarVisibility="Disabled" Focusable="False">
                         <app:SeekBar x:Name="TimeSlider" AutomationProperties.AutomationId="TimeSlider" RangeChanged="TimeSlider_RangeChanged"
-                                Margin="0,0,0,12" SmallChange="0.1" LargeChange="1" ValueChanged="TimeSlider_ValueChanged" Thumb.DragCompleted="TimeSlider_DragCompleted" PreviewKeyDown="TimeSlider_PreviewKeyDown"/>
+                                Margin="0,0,0,12" SmallChange="0.1" LargeChange="1" ValueChanged="TimeSlider_ValueChanged" Thumb.DragCompleted="TimeSlider_DragCompleted"/>
                     </ScrollViewer>
                     <DockPanel Margin="0,6,0,0">
                         <!-- 読み上げ名は画像のズームのボタンと区別するため -->
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
-                            <TextBlock x:Name="TimeLabel" ToolTip="シークバーは ←→ でコマ送り、Ctrl+ホイールで拡大、ホイールで横に移動" Text="0:00.0" MinWidth="48" TextAlignment="Right" VerticalAlignment="Center" Margin="16,0,8,0"/>
+                            <TextBlock x:Name="TimeLabel" ToolTip="シークバーを触ったあとは、Space で再生・一時停止、←→ でコマ送り。Ctrl+ホイールで拡大、ホイールで横に移動" Text="0:00.0" MinWidth="48" TextAlignment="Right" VerticalAlignment="Center" Margin="16,0,8,0"/>
                             <Button Content="−" MinWidth="30" Click="TimeZoomOut_Click" AutomationProperties.Name="タイムラインを縮小" ToolTip="タイムラインを縮小 (Ctrl+ホイール)"/>
                             <Button Content="+" MinWidth="30" Click="TimeZoomIn_Click" AutomationProperties.Name="タイムラインを拡大" ToolTip="タイムラインを拡大 (Ctrl+ホイール)"/>
                             <Button Content="全体" Margin="0" Click="TimeZoomFit_Click" AutomationProperties.Name="タイムライン全体"/>
@@ -183,16 +181,25 @@
             </Border>
 
             <!-- 録画ボタンで録った動画のステップのシークバー。枠の中が使う区間。ファイルは切らず、区間だけを変える -->
-            <Border x:Name="ClipPanel" DockPanel.Dock="Bottom" Margin="0,6,0,0" BorderBrush="#ccc" BorderThickness="1" Padding="6" Visibility="Collapsed">
+            <Border x:Name="ClipPanel" ButtonBase.Click="ClipPanel_Click" DockPanel.Dock="Bottom" Margin="0,6,0,0" BorderBrush="#ccc" BorderThickness="1" Padding="6" Visibility="Collapsed">
                 <StackPanel>
-                    <app:SeekBar x:Name="ClipSlider" AutomationProperties.AutomationId="ClipSlider" IsSelectionRangeEnabled="True" RangeChanged="ClipSlider_RangeChanged"
-                            SmallChange="0.1" LargeChange="1" ValueChanged="ClipSlider_ValueChanged" PreviewKeyDown="ClipSlider_PreviewKeyDown"/>
+                    <ScrollViewer x:Name="ClipScroller" HorizontalScrollBarVisibility="Visible" VerticalScrollBarVisibility="Disabled" Focusable="False">
+                        <app:SeekBar x:Name="ClipSlider" AutomationProperties.AutomationId="ClipSlider" IsSelectionRangeEnabled="True" RangeChanged="ClipSlider_RangeChanged"
+                                Margin="0,0,0,12" SmallChange="0.1" LargeChange="1" ValueChanged="ClipSlider_ValueChanged" Thumb.DragCompleted="ClipSlider_DragCompleted"/>
+                    </ScrollViewer>
                     <DockPanel Margin="0,6,0,0">
-                        <TextBlock x:Name="ClipTimeLabel" ToolTip="シークバーは ←→ でコマ送り" DockPanel.Dock="Right" Text="0:00.0" MinWidth="48" TextAlignment="Right" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                        <StackPanel x:Name="ClipZoomTools" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top">
+                            <TextBlock x:Name="ClipTimeLabel" ToolTip="シークバーを触ったあとは、Space で再生・停止、←→ でコマ送り。Ctrl+ホイールで拡大、ホイールで横に移動" Text="0:00.0" MinWidth="48" TextAlignment="Right" VerticalAlignment="Center" Margin="16,0,8,0"/>
+                            <Button Content="−" MinWidth="30" Click="ClipZoomOut_Click" AutomationProperties.Name="動画ステップのタイムラインを縮小" ToolTip="タイムラインを縮小 (Ctrl+ホイール)"/>
+                            <Button Content="+" MinWidth="30" Click="ClipZoomIn_Click" AutomationProperties.Name="動画ステップのタイムラインを拡大" ToolTip="タイムラインを拡大 (Ctrl+ホイール)"/>
+                            <Button Content="全体" Margin="0" Click="ClipZoomFit_Click" AutomationProperties.Name="動画ステップのタイムライン全体"/>
+                        </StackPanel>
                         <WrapPanel>
-                            <Button Content="開始位置" Click="ClipStart_Click"/>
-                            <Button Content="終了位置" Click="ClipEnd_Click"/>
-                            <Button Content="分割" Margin="14,0,6,0" Click="ClipSplit_Click"/>
+                            <Button x:Name="PlayButton" Content="▶ 再生" Click="Play_Click"/>
+                            <!-- 再生のほかは、動画を読めないときは隠す(ShowClipBar) -->
+                            <Button x:Name="ClipStartButton" Content="開始位置" Click="ClipStart_Click"/>
+                            <Button x:Name="ClipEndButton" Content="終了位置" Click="ClipEnd_Click"/>
+                            <Button x:Name="ClipSplitButton" Content="分割" Margin="14,0,6,0" Click="ClipSplit_Click"/>
                             <TextBlock x:Name="ClipRangeLabel" VerticalAlignment="Center" Foreground="#555"/>
                         </WrapPanel>
                     </DockPanel>
